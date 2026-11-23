@@ -48,6 +48,9 @@ import {
   fetchMembersFromSupabase,
   updateMemberInSupabase,
   createMemberInSupabase,
+  processMemberExitInSupabase,
+  ProcessMemberExitInput,
+  ProcessMemberExitResult,
 } from './services/memberService';
 import {
   fetchSavingsFromSupabase,
@@ -708,6 +711,17 @@ export default function App() {
     }
   };
 
+  const handleProcessMemberExit = async (
+    input: ProcessMemberExitInput
+  ): Promise<ProcessMemberExitResult> => {
+    const res = await processMemberExitInSupabase(input, currentUser);
+    if (!res.success) {
+      return res;
+    }
+    await Promise.all([reloadMembers(), reloadSavings(), refreshFinancialAggregates()]);
+    return res;
+  };
+
   const handleDeleteMember = () => {
     alert(
       'Penghapusan anggota dinonaktifkan demi integritas data historis. Silakan ubah status anggota menjadi "Keluar" jika anggota mengundurkan diri.'
@@ -1078,7 +1092,9 @@ export default function App() {
               loans={loans}
               onAddMember={handleAddMember}
               onEditMember={handleEditMember}
+              onProcessMemberExit={handleProcessMemberExit}
               onDeleteMember={handleDeleteMember}
+              onShowReceipt={(receipt) => setActiveReceipt(receipt)}
               onQuickDeposit={(memberId) => {
                 setInitialSelectedMemberId(memberId);
                 setActiveTab('simpanan');

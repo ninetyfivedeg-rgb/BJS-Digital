@@ -63,7 +63,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ receipt, onClose, sp
       <div class="content-box">
         <table>
           <tr>
-            <td class="label">Telah Diterima Dari</td>
+            <td class="label">${receipt.title.toUpperCase().includes('PENGEMBALIAN') ? 'Dibayarkan Kepada' : 'Telah Diterima Dari'}</td>
             <td class="colon">:</td>
             <td class="value">${receipt.memberName} <span style="font-size: 11px; color: #64748b;">(${receipt.memberId})</span></td>
           </tr>
@@ -97,7 +97,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ receipt, onClose, sp
 
       <div class="signatures" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 25px; text-align: center;">
         <div class="signature-col">
-          <p class="signature-role" style="font-size: 11px;">Anggota / Penyetor,</p>
+          <p class="signature-role" style="font-size: 11px;">${receipt.title.toUpperCase().includes('PENGEMBALIAN') ? 'Penerima / Anggota Keluar,' : 'Anggota / Penyetor,'}</p>
           <div class="signature-space" style="height: 48px;"></div>
           <span class="signature-name" style="font-weight: bold; font-size: 11px; text-decoration: underline;">${receipt.memberName}</span>
           <div style="font-size: 10px; color: #64748b; margin-top: 2px;">ID: ${receipt.memberId}</div>
@@ -245,7 +245,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ receipt, onClose, sp
           {/* Signature Sections with Real Officials */}
           <div className="mt-8 grid grid-cols-3 gap-3 text-center text-xs text-slate-600">
             <div>
-              <p className="mb-14 text-[11px] font-medium">Anggota / Penyetor,</p>
+              <p className="mb-14 text-[11px] font-medium">
+                {receipt.title.toUpperCase().includes('PENGEMBALIAN') ? 'Penerima / Anggota Keluar,' : 'Anggota / Penyetor,'}
+              </p>
               <p className="font-semibold text-slate-900 underline text-xs">{receipt.memberName}</p>
               <p className="text-[10px] text-slate-400">ID: {receipt.memberId}</p>
             </div>

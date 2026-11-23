@@ -1302,7 +1302,6 @@ export const PinjamanView: React.FC<PinjamanViewProps> = ({
             <span className="px-2.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-emerald-600 text-white shadow-xs">
               UNIT SIMPAN PINJAM (USP)
             </span>
-            <span className="text-xs text-emerald-200">Pengelolaan Buku Kas & Mutasi Saldo Fleksibel</span>
           </div>
           <h2 className="text-xl font-black tracking-tight text-white flex items-center gap-2">
             <Wallet className="w-6 h-6 text-emerald-400" />
@@ -1480,9 +1479,6 @@ export const PinjamanView: React.FC<PinjamanViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-500 font-medium">
-              {filteredMutations.length} Transaksi Ditampilkan
-            </span>
             <button
               onClick={handlePrintKasUnitSpPdf}
               className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
@@ -1520,29 +1516,6 @@ export const PinjamanView: React.FC<PinjamanViewProps> = ({
                         ? 'Belum Ada Transaksi Kas Unit Simpan Pinjam'
                         : 'Tidak Ada Transaksi yang Cocok dengan Filter'}
                     </h4>
-                    <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 leading-relaxed">
-                      {mutationsList.length === 0
-                        ? 'Saldo awal Kas Unit Simpan Pinjam disetel Rp0 (nol). Pengurus/bendahara dapat mencatat penyesuaian saldo melalui tombol "+ Tambah Kas" (misal alokasi dana segar Rp10.000.000 dari Simpanan Pokok & Wajib) atau "- Kurang Kas" untuk kebutuhan operasional.'
-                        : 'Silakan ubah filter jenis, kategori, atau kata kunci pencarian Anda untuk melihat transaksi lainnya.'}
-                    </p>
-                    {isSpOfficer && mutationsList.length === 0 && (
-                      <div className="mt-5 flex flex-wrap justify-center gap-3">
-                        <button
-                          onClick={() => handleOpenMutationModal('penambahan')}
-                          className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs transition cursor-pointer shadow-xs flex items-center gap-1.5"
-                        >
-                          <PlusCircle className="w-4 h-4" />
-                          <span>+ Alokasi Dana Segar Rp10.000.000</span>
-                        </button>
-                        <button
-                          onClick={() => handleOpenMutationModal('pengurangan')}
-                          className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-bold text-xs transition cursor-pointer shadow-xs flex items-center gap-1.5"
-                        >
-                          <MinusCircle className="w-4 h-4" />
-                          <span>- Catat Pengurangan Kas</span>
-                        </button>
-                      </div>
-                    )}
                   </td>
                 </tr>
               ) : (

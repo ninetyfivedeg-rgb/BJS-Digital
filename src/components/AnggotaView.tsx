@@ -20,6 +20,8 @@ import {
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
+  ShieldAlert,
+  Wallet,
 } from 'lucide-react';
 import { Member, SavingsTransaction, Loan, MemberStatus, UserRole, UNIT_KERJA_OPTIONS, AuthUser } from '../types';
 import { formatRupiah, formatDateIndo } from '../utils/formatters';
@@ -31,6 +33,8 @@ import {
 } from '../utils/storage';
 import { printHtmlContent } from '../utils/printHelper';
 import { isAdminSp, isSuperAdmin, usesPersonalMemberScope } from '../utils/permissions';
+import { ProcessMemberExitInput, ProcessMemberExitResult } from '../services/memberService';
+import { ReceiptData } from './ReceiptModal';
 
 interface AnggotaViewProps {
   members: Member[];
@@ -38,7 +42,9 @@ interface AnggotaViewProps {
   loans: Loan[];
   onAddMember: (newMember: Omit<Member, 'id'>, initialPokok: number) => void;
   onEditMember: (updatedMember: Member) => void;
+  onProcessMemberExit?: (input: ProcessMemberExitInput) => Promise<ProcessMemberExitResult>;
   onDeleteMember?: (memberId: string) => void;
+  onShowReceipt?: (receipt: ReceiptData) => void;
   onQuickDeposit: (memberId: string) => void;
   onQuickLoan: (memberId: string) => void;
   userRole?: UserRole;
@@ -55,7 +61,9 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
   loans,
   onAddMember,
   onEditMember,
+  onProcessMemberExit,
   onDeleteMember,
+  onShowReceipt,
   onQuickDeposit,
   onQuickLoan,
   userRole = 'pengurus',
@@ -71,6 +79,13 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
   const [selectedMember, setSelectedMember] = useState<Member | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<Member | null>(null);
+  const [editingOriginalStatus, setEditingOriginalStatus] = useState<MemberStatus>('aktif');
+  const [exitTargetAccount, setExitTargetAccount] = useState<'kas_koperasi' | 'kas_bank'>('kas_koperasi');
+  const [exitDate, setExitDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [exitNotes, setExitNotes] = useState<string>('');
+  const [exitDeactivateProfile, setExitDeactivateProfile] = useState<boolean>(true);
+  const [isProcessingExit, setIsProcessingExit] = useState<boolean>(false);
+  const [exitSubmitError, setExitSubmitError] = useState<string | null>(null);
   const [memberToDelete, setMemberToDelete] = useState<Member | null>(null);
   const [detailTab, setDetailTab] = useState<'ringkasan' | 'simpanan' | 'pinjaman' | 'kartu'>('ringkasan');
   const [adminSpMode, setAdminSpMode] = useState<'profil_saya' | 'direktori'>('profil_saya');
@@ -204,9 +219,98 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
     });
   };
 
-  const handleEditSubmit = (e: React.FormEvent) => {
+  const isTransitioningToKeluar = Boolean(
+    editingMember && editingOriginalStatus !== 'keluar' && editingMember.status === 'keluar'
+  );
+
+  const editMemberUnsettledLoans = useMemo(() => {
+    if (!editingMember) return [];
+    return loans.filter(
+      (l) => l.memberId === editingMember.id && l.status !== 'lunas' && l.status !== 'ditolak'
+    );
+  }, [editingMember, loans]);
+
+  const editMemberSavings = useMemo(() => {
+    if (!editingMember) {
+      return { pokok: 0, wajib: 0, berjangka: 0, sukarela: 0, total: 0 };
+    }
+    return calculateMemberSavings(editingMember.id, savings);
+  }, [editingMember, savings]);
+
+  const editMemberRefundTotal = editMemberSavings.pokok + editMemberSavings.wajib;
+
+  const handleEditSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingMember) return;
+
+    if (isTransitioningToKeluar) {
+      if (editMemberUnsettledLoans.length > 0) {
+        setExitSubmitError(
+          `Anggota masih memiliki ${editMemberUnsettledLoans.length} pinjaman yang belum lunas. Lunasi seluruh pinjaman terlebih dahulu sebelum mengubah status menjadi KELUAR.`
+        );
+        return;
+      }
+
+      if (onProcessMemberExit) {
+        setIsProcessingExit(true);
+        setExitSubmitError(null);
+        try {
+          const result = await onProcessMemberExit({
+            updatedMember: {
+              ...editingMember,
+              nik: '',
+              phone: '',
+            },
+            targetAccount: exitTargetAccount,
+            exitDate,
+            notes: exitNotes,
+            deactivateProfile: exitDeactivateProfile,
+          });
+
+          if (!result.success) {
+            setExitSubmitError(result.message);
+            return;
+          }
+
+          const closedMember = editingMember;
+          setEditingMember(null);
+
+          if ((result.totalRefunded || 0) > 0 && onShowReceipt) {
+            const accountLabel =
+              result.targetAccount === 'kas_bank'
+                ? 'Kas di Bank (Kas Utama)'
+                : 'Kas Tunai Fisik (Kas Utama)';
+            onShowReceipt({
+              receiptNo: result.cashFlowId || `KLR-${closedMember.id}-${Date.now().toString().slice(-4)}`,
+              title: 'BUKTI PENGEMBALIAN SIMPANAN ANGGOTA KELUAR',
+              date: result.exitDate || exitDate,
+              memberId: closedMember.id,
+              memberName: closedMember.name,
+              amount: result.totalRefunded || 0,
+              typeText: 'Pengembalian 100% Simpanan Pokok & Wajib (Anggota Keluar)',
+              notes:
+                exitNotes ||
+                `Pengembalian dana anggota keluar ${closedMember.id} melalui ${accountLabel}`,
+              officerName: currentUser?.name || currentUser?.username || 'Super Admin BJS',
+              breakdown: [
+                { label: 'Nomor Register', value: closedMember.id },
+                { label: 'Nama Anggota', value: closedMember.name },
+                { label: 'Simpanan Pokok (100%)', value: formatRupiah(result.refundedPokok || 0) },
+                { label: 'Simpanan Wajib (100%)', value: formatRupiah(result.refundedWajib || 0) },
+                { label: 'Total Dikembalikan', value: formatRupiah(result.totalRefunded || 0) },
+                { label: 'Sumber Kas Utama', value: accountLabel },
+              ],
+            });
+          } else {
+            alert(result.message);
+          }
+        } finally {
+          setIsProcessingExit(false);
+        }
+        return;
+      }
+    }
+
     onEditMember({
       ...editingMember,
       nik: '',
@@ -990,7 +1094,15 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
                           {canEditMembers && (
                             <>
                               <button
-                                onClick={() => setEditingMember(member)}
+                                onClick={() => {
+                                  setEditingMember(member);
+                                  setEditingOriginalStatus(member.status);
+                                  setExitTargetAccount('kas_koperasi');
+                                  setExitDate(new Date().toISOString().split('T')[0]);
+                                  setExitNotes('');
+                                  setExitDeactivateProfile(true);
+                                  setExitSubmitError(null);
+                                }}
                                 title="Edit Biodata"
                                 className="p-1.5 rounded-lg text-slate-600 hover:text-blue-900 hover:bg-blue-50 transition cursor-pointer"
                               >
@@ -1583,19 +1695,171 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
                 ></textarea>
               </div>
 
+              {isTransitioningToKeluar && (
+                <div className="space-y-3 pt-1">
+                  {editMemberUnsettledLoans.length > 0 ? (
+                    <div className="p-4 rounded-xl bg-rose-50 border border-rose-300 text-rose-950 space-y-2">
+                      <div className="flex items-start gap-2.5">
+                        <ShieldAlert className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
+                        <div>
+                          <h4 className="text-xs font-black text-rose-900 uppercase">
+                            Ditolak: Masih Ada Tunggakan / Pinjaman Aktif
+                          </h4>
+                          <p className="text-[11px] text-rose-800 mt-0.5 leading-relaxed">
+                            Anggota tidak dapat diubah menjadi status <strong>KELUAR</strong> sebelum seluruh pinjaman berstatus <strong>Lunas</strong>.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="bg-white/90 rounded-lg border border-rose-200 p-2.5 space-y-1.5 text-[11px]">
+                        {editMemberUnsettledLoans.map((loan) => {
+                          const rem = calculateLoanRemaining(loan);
+                          return (
+                            <div key={loan.id} className="flex items-center justify-between gap-2 border-b last:border-b-0 border-rose-100 pb-1 last:pb-0">
+                              <div>
+                                <span className="font-mono font-bold text-rose-900">{loan.id}</span>
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[9px] font-bold uppercase">
+                                  {loan.status}
+                                </span>
+                              </div>
+                              <span className="font-mono font-bold text-rose-900">
+                                Sisa Pokok: {formatRupiah(rem.remainingPrincipal)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-xl bg-blue-50/80 border border-blue-200 space-y-3">
+                      <div className="flex items-start gap-2.5">
+                        <Wallet className="w-5 h-5 text-blue-900 shrink-0 mt-0.5" />
+                        <div>
+                          <h4 className="text-xs font-black text-blue-950">
+                            Pengembalian 100% Simpanan Pokok &amp; Wajib (Anggota Keluar)
+                          </h4>
+                          <p className="text-[11px] text-blue-900 mt-0.5 leading-relaxed">
+                            Pinjaman dinyatakan <strong>bebas tunggakan</strong>. Sistem akan otomatis menarik 100% saldo simpanan pokok &amp; wajib menjadi Rp 0 serta mengurangi <strong>Kas Utama Koperasi</strong>.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="bg-white rounded-xl border border-blue-200 p-3 space-y-1.5 text-xs">
+                        <div className="flex justify-between text-slate-600">
+                          <span>Simpanan Pokok (100%):</span>
+                          <span className="font-mono font-bold text-slate-900">
+                            {formatRupiah(editMemberSavings.pokok)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-slate-600">
+                          <span>Simpanan Wajib (100%):</span>
+                          <span className="font-mono font-bold text-slate-900">
+                            {formatRupiah(editMemberSavings.wajib)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between pt-1.5 border-t border-slate-200 font-black text-blue-950">
+                          <span>Total Dikembalikan (Potong Kas Utama):</span>
+                          <span className="font-mono text-rose-700">
+                            {formatRupiah(editMemberRefundTotal)}
+                          </span>
+                        </div>
+                      </div>
+
+                      {editMemberSavings.berjangka > 0 && (
+                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                          <strong>Catatan Simpanan Berjangka:</strong> Anggota ini masih memiliki Simpanan Berjangka aktif sebesar{' '}
+                          <strong className="font-mono">{formatRupiah(editMemberSavings.berjangka)}</strong> yang dicairkan terpisah di menu <em>Simpanan Berjangka</em>.
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            Sumber Kas Utama Koperasi
+                          </label>
+                          <select
+                            value={exitTargetAccount}
+                            onChange={(e) =>
+                              setExitTargetAccount(e.target.value as 'kas_koperasi' | 'kas_bank')
+                            }
+                            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white font-semibold text-slate-900"
+                          >
+                            <option value="kas_koperasi">Kas Tunai Fisik (Kas Koperasi)</option>
+                            <option value="kas_bank">Kas di Bank (Rekening Koperasi)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            Tanggal Keluar / Pencairan
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={exitDate}
+                            onChange={(e) => setExitDate(e.target.value)}
+                            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-900"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                          Alasan / Catatan Keluar (Opsional)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Contoh: Pensiun / Mutasi / Mengundurkan diri"
+                          value={exitNotes}
+                          onChange={(e) => setExitNotes(e.target.value)}
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-900"
+                        />
+                      </div>
+
+                      <label className="flex items-center gap-2 text-[11px] text-slate-700 font-medium cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={exitDeactivateProfile}
+                          onChange={(e) => setExitDeactivateProfile(e.target.checked)}
+                          className="rounded border-slate-300 text-blue-900 focus:ring-blue-900"
+                        />
+                        <span>Nonaktifkan juga akses login akun anggota ini</span>
+                      </label>
+                    </div>
+                  )}
+
+                  {exitSubmitError && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 font-semibold">
+                      {exitSubmitError}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="pt-2 flex justify-end gap-2.5">
                 <button
                   type="button"
+                  disabled={isProcessingExit}
                   onClick={() => setEditingMember(null)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition cursor-pointer disabled:opacity-50"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 text-xs font-bold text-white bg-blue-900 hover:bg-blue-950 rounded-lg shadow-xs transition cursor-pointer"
+                  disabled={
+                    isProcessingExit ||
+                    (isTransitioningToKeluar && editMemberUnsettledLoans.length > 0)
+                  }
+                  className={`px-5 py-2 text-xs font-bold text-white rounded-lg shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                    isTransitioningToKeluar
+                      ? 'bg-rose-700 hover:bg-rose-800'
+                      : 'bg-blue-900 hover:bg-blue-950'
+                  }`}
                 >
-                  Simpan Perubahan
+                  {isProcessingExit
+                    ? 'Memproses Pengembalian...'
+                    : isTransitioningToKeluar
+                    ? 'Proses Keluar & Kembalikan 100% Simpanan'
+                    : 'Simpan Perubahan'}
                 </button>
               </div>
             </form>
