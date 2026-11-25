@@ -26,6 +26,7 @@ interface RekonsiliasiModalProps {
   isOpen: boolean;
   onClose: () => void;
   historicalSavings: number;
+  savingsCount?: number;
   currentReconciliation: OpeningReconciliationData | null;
   onSuccess: (rec: OpeningReconciliationData) => void;
   currentUser?: AuthUser | null;
@@ -35,6 +36,7 @@ export const RekonsiliasiModal: React.FC<RekonsiliasiModalProps> = ({
   isOpen,
   onClose,
   historicalSavings,
+  savingsCount,
   currentReconciliation,
   onSuccess,
   currentUser,
@@ -375,7 +377,9 @@ export const RekonsiliasiModal: React.FC<RekonsiliasiModalProps> = ({
                 {formatRupiah(historicalSavings)}
               </div>
               <p className="text-[10px] text-slate-500">
-                Terkunci dari 428 mutasi simpanan Supabase
+                {typeof savingsCount === 'number'
+                  ? `Terkunci dari ${savingsCount} mutasi simpanan`
+                  : 'Terkunci dari mutasi simpanan database'}
               </p>
             </div>
 

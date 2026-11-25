@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Sidebar, NavTab } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
 import { DashboardView } from './components/DashboardView';
@@ -73,6 +73,7 @@ import {
 import {
   fetchCashFlowFromSupabase,
   createCashFlowRecord,
+  reclassifyAll2026MemberExitsTo2025,
 } from './services/cashFlowService';
 import {
   extractSpCashMutationsFromCashFlow,
@@ -554,6 +555,57 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser?.id, currentUser?.role, currentUser?.managedUnit]);
+
+  // Pindahkan sekali semua transaksi penarikan anggota keluar yang sempat bertanggal 2026 ke 2025-12-31
+  const autoExitSyncAttempted = useRef(false);
+  useEffect(() => {
+    if (!currentUser || !isSuperAdmin(currentUser) || autoExitSyncAttempted.current) return;
+    if (!isMembersFromSupabase || !isSavingsFromSupabase || !isCashFlowFromSupabase) return;
+    if (
+      typeof window !== 'undefined' &&
+      localStorage.getItem('bjs_migrated_2026_exits_all_2025_v2') === 'true'
+    ) {
+      return;
+    }
+
+    autoExitSyncAttempted.current = true;
+    reclassifyAll2026MemberExitsTo2025({
+      cashFlow,
+      savings,
+      members,
+      currentUser,
+      targetDate: '2025-12-31',
+      maxDateCutoff: '2026-11-23',
+    }).then(async (res) => {
+      if (res.success) {
+        try {
+          localStorage.setItem('bjs_migrated_2026_exits_all_2025_v2', 'true');
+        } catch {}
+        if (res.updatedCashFlowCount + res.updatedSavingsCount + res.updatedMembersCount > 0) {
+          const latestMembers = await reloadMembers();
+          await Promise.all([
+            reloadSavings(latestMembers),
+            reloadCashFlow(),
+            reloadReport(currentUser),
+            reloadDashboard(currentUser),
+          ]);
+        }
+      }
+    });
+  }, [
+    currentUser,
+    isMembersFromSupabase,
+    isSavingsFromSupabase,
+    isCashFlowFromSupabase,
+    cashFlow,
+    savings,
+    members,
+    reloadMembers,
+    reloadSavings,
+    reloadCashFlow,
+    reloadReport,
+    reloadDashboard,
+  ]);
 
   // Role state derived from active authenticated user
   const userRole: UserRole = currentUser?.role || 'anggota';
@@ -1233,13 +1285,15 @@ export default function App() {
               loans={loans}
               repayments={repayments}
               cashFlow={cashFlow}
+              businessTransactions={businessTransactions}
+              spCashMutations={spCashMutations}
               onAddCashFlow={handleAddCashFlow}
               onResetData={handleResetData}
               onImportData={handleImportData}
               isLoading={isReportLoading || isCashFlowLoading}
               error={reportError || cashFlowError}
               isFromSupabase={isReportFromSupabase || isCashFlowFromSupabase}
-              onRefresh={() => reloadReport()}
+              onRefresh={() => refreshFinancialAggregates()}
               userRole={userRole}
               currentUser={currentUser}
             />

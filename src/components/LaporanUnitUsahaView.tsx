@@ -520,13 +520,13 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
     const totalOps = unitReports.reduce((acc, curr) => acc + curr.totalOperasional, 0);
     const totalNet = totalPendapatan - totalHPP - totalOps;
 
-    const totalKas = Math.max(0, 20000000 + totalNet);
+    const totalKas = Math.max(0, totalNet);
     const totalPersediaan = totalHPP > 0 ? Math.round(totalHPP * 0.25) : 0;
     const totalPiutang = 0;
     const totalAktiva = totalKas + totalPersediaan + totalPiutang;
 
     const totalHutang = totalPersediaan > 0 ? totalPersediaan : 0;
-    const totalModalAwal = 20000000;
+    const totalModalAwal = 0;
     const totalLaba = totalNet;
     const penyeimbang = totalAktiva - (totalHutang + totalModalAwal + totalLaba);
     const adjustedModal = totalModalAwal + penyeimbang;
@@ -630,7 +630,7 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
       netProfit: 0,
     };
 
-    const modalAwal = 5000000;
+    const modalAwal = 0;
     const kasUnit = Math.max(0, modalAwal + (report.totalRevenue - report.totalHPP - report.totalOperasional));
     const persediaanStok = report.totalHPP > 0 ? Math.round(report.totalHPP * 0.25) : 0;
     const piutangDagang = 0;
@@ -782,21 +782,6 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
       {/* Top Banner */}
       <div className="bg-gradient-to-r from-blue-950 via-slate-900 to-indigo-950 rounded-2xl p-5 text-white shadow-md border border-blue-800/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-1 flex-wrap">
-            <span className="px-2.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-indigo-600 text-white shadow-xs">
-              4 UNIT USAHA KOPERASI
-            </span>
-            <span className="text-xs text-indigo-200">Buku Kas & Laporan Pengelola Resmi</span>
-            {isFromSupabase ? (
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
-                Supabase PostgreSQL ({businessTransactions.length} Transaksi)
-              </span>
-            ) : (
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40">
-                Belum Tersinkron ({businessTransactions.length} Transaksi)
-              </span>
-            )}
-          </div>
           <h2 className="text-xl font-black tracking-tight text-white">
             {activeUnitTab === 'semua'
               ? 'Laporan Keuangan Konsolidasi Unit Usaha'
@@ -1269,13 +1254,13 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
             {(() => {
               const totalNet = totalBusinessProfit;
               const totalHPPAll = unitReports.reduce((acc, curr) => acc + curr.totalHPP, 0);
-              const totalKas = Math.max(0, 20000000 + totalNet);
+              const totalKas = Math.max(0, totalNet);
               const totalPersediaan = totalHPPAll > 0 ? Math.round(totalHPPAll * 0.25) : 0;
               const totalPiutang = 0;
               const totalAktiva = totalKas + totalPersediaan + totalPiutang;
 
               const totalHutang = totalPersediaan > 0 ? totalPersediaan : 0;
-              const totalModalAwal = 20000000;
+              const totalModalAwal = 0;
               const penyeimbang = totalAktiva - (totalHutang + totalModalAwal + totalNet);
               const adjustedModal = totalModalAwal + penyeimbang;
               const totalPasiva = totalHutang + adjustedModal + totalNet;
@@ -1387,7 +1372,7 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
                             const net = rep?.netProfit || 0;
                             const hpp = rep?.totalHPP || 0;
                             const stok = hpp > 0 ? Math.round(hpp * 0.25) : 0;
-                            const kas = Math.max(0, 5000000 + net);
+                            const kas = Math.max(0, net);
                             return (
                               <tr key={uId} className="hover:bg-slate-50">
                                 <td className="py-2.5 px-3 font-bold text-slate-900">{cfg.name}</td>
@@ -1428,7 +1413,7 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
               netProfit: 0,
             };
 
-            const modalAwalUnit = 5000000;
+            const modalAwalUnit = 0;
             const kasUnit = Math.max(0, modalAwalUnit + (report.totalRevenue - report.totalHPP - report.totalOperasional));
             const persediaanStok = report.totalHPP > 0 ? Math.round(report.totalHPP * 0.25) : 0;
             const piutangDagang = 0;
@@ -1452,9 +1437,6 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
                       <div className="flex items-center gap-2">
                         <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-blue-900 text-white shadow-xs">
                           NERACA KHUSUS UNIT USAHA MANDIRI
-                        </span>
-                        <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300">
-                          Standar SAK ETAP
                         </span>
                       </div>
                       <h3 className="text-base sm:text-lg font-black text-slate-900 mt-1">

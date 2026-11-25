@@ -158,25 +158,86 @@ export function calculateCooperativeShu(
   };
 }
 
+function getTransactionYear(dateStr?: string | null): number | null {
+  if (!dateStr) return null;
+  const match = String(dateStr).trim().match(/^(\d{4})/);
+  if (match) return parseInt(match[1], 10);
+  const parsed = new Date(dateStr);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.getFullYear();
+}
+
+/**
+ * Pembagian pool secara proporsional menggunakan metode Largest Remainder (Hamilton)
+ * agar total pembagian seluruh anggota persis sama dengan nominal pool (selisih Rp 0).
+ */
+function allocateExactPool(pool: number, weights: number[]): number[] {
+  const safePool = Math.max(0, Math.round(pool));
+  if (safePool === 0 || weights.length === 0) return weights.map(() => 0);
+
+  const totalWeight = weights.reduce((sum, w) => sum + Math.max(0, w), 0);
+  if (totalWeight <= 0) return weights.map(() => 0);
+
+  const shares = weights.map((w, idx) => {
+    const safeW = Math.max(0, w);
+    const exact = (safeW / totalWeight) * safePool;
+    const floorVal = Math.floor(exact);
+    return {
+      idx,
+      floorVal,
+      remainder: safeW > 0 ? exact - floorVal : -1,
+    };
+  });
+
+  const allocatedSum = shares.reduce((sum, s) => sum + s.floorVal, 0);
+  const remaining = safePool - allocatedSum;
+
+  const sortedByRem = [...shares]
+    .filter((s) => s.remainder >= 0)
+    .sort((a, b) => (b.remainder - a.remainder) || (a.idx - b.idx));
+
+  const result = shares.map((s) => s.floorVal);
+  for (let i = 0; i < remaining && i < sortedByRem.length; i++) {
+    result[sortedByRem[i].idx] += 1;
+  }
+  return result;
+}
+
 /**
  * Menghitung rincian pembagian SHU per anggota secara proporsional.
- * Jika alokasi SHU anggota adalah 0, maka seluruh hak anggota bernilai Rp 0.
+ * Total seluruh SHU anggota dijamin persis sama dengan `alokasiShuAnggotaTotal`.
+ * Jika `ratYear` diberikan:
+ * - Basis Simpanan Pokok & Wajib membaca akumulasi transaksi simpanan s.d. akhir tahun RAT (`<= ratYear`)
+ * - Basis Bunga Pinjaman membaca angsuran bunga pinjaman pada tahun RAT (`=== ratYear`)
  */
 export function calculateMembersShuDetails(
   members: Member[],
   savings: SavingsTransaction[],
   repayments: LoanRepayment[],
-  alokasiShuAnggotaTotal: number
+  alokasiShuAnggotaTotal: number,
+  ratYear?: number
 ): MemberShuDetail[] {
   // ATURAN BISNIS: Anggota dengan status 'keluar' TIDAK BOLEH muncul sebagai penerima SHU
   // dan TIDAK BOLEH dialokasikan bagian SHU apapun.
   const eligibleMembers = members.filter((m) => m.status !== 'keluar');
 
-  // Jika tidak ada SHU yang dapat dibagikan, kembalikan nilai 0 hanya untuk anggota yang berhak (bukan 'keluar')
-  if (alokasiShuAnggotaTotal <= 0) {
+  const scopedSavings = ratYear
+    ? savings.filter((s) => {
+        const y = getTransactionYear(s.date);
+        return y === null || y <= ratYear;
+      })
+    : savings;
+
+  const scopedRepayments = ratYear
+    ? repayments.filter((r) => getTransactionYear(r.date) === ratYear)
+    : repayments;
+
+  const safeTotalAnggotaPool = Math.max(0, Math.round(alokasiShuAnggotaTotal));
+
+  // Jika tidak ada SHU yang dapat dibikan, kembalikan nilai 0 hanya untuk anggota yang berhak (bukan 'keluar')
+  if (safeTotalAnggotaPool <= 0 || eligibleMembers.length === 0) {
     return eligibleMembers.map((m) => {
-      const s = calculateMemberSavings(m.id, savings);
-      const memberBunga = repayments
+      const s = calculateMemberSavings(m.id, scopedSavings);
+      const memberBunga = scopedRepayments
         .filter((r) => r.memberId === m.id)
         .reduce((sum, r) => sum + (Number(r.interestAmount) || 0), 0);
 
@@ -195,50 +256,51 @@ export function calculateMembersShuDetails(
     });
   }
 
-  // Jika terdapat surplus SHU riil:
-  const poolJasaUsaha90 = Math.round(alokasiShuAnggotaTotal * 0.90);
-  const poolJasaSimpanan5 = Math.round(alokasiShuAnggotaTotal * 0.05);
-  const poolJasaPinjaman5 = Math.round(alokasiShuAnggotaTotal * 0.05);
-
-  const eligibleForJasaUsaha = eligibleMembers.filter((m) => m.status === 'aktif' || m.status === 'pasif');
-  const countEligible = Math.max(1, eligibleForJasaUsaha.length);
-  const jasaUsahaPerAnggota = Math.round(poolJasaUsaha90 / countEligible);
-
-  // Total simpanan pokok + wajib seluruh anggota penerima SHU yang sah (bukan status keluar)
+  // Hitung basis Simpanan Pokok & Wajib seluruh anggota penerima SHU
   let grandTotalSimpananPokokWajib = 0;
-  const memberSavingsMap: Record<string, number> = {};
-  eligibleMembers.forEach((m) => {
-    const s = calculateMemberSavings(m.id, savings);
+  const memberSavingsList = eligibleMembers.map((m) => {
+    const s = calculateMemberSavings(m.id, scopedSavings);
     const pokokWajib = s.pokok + s.wajib;
-    memberSavingsMap[m.id] = pokokWajib;
     grandTotalSimpananPokokWajib += pokokWajib;
+    return pokokWajib;
   });
-  grandTotalSimpananPokokWajib = Math.max(1, grandTotalSimpananPokokWajib);
 
-  // Total bunga pinjaman yang telah dibayar seluruh anggota penerima SHU yang sah (bukan status keluar)
+  // Hitung basis Bunga Pinjaman tahun RAT seluruh anggota penerima SHU
   let grandTotalBungaPinjaman = 0;
   const memberInterestMap: Record<string, number> = {};
   const eligibleMemberIdSet = new Set(eligibleMembers.map((m) => m.id));
-  repayments.forEach((r) => {
+  scopedRepayments.forEach((r) => {
     if (eligibleMemberIdSet.has(r.memberId)) {
       const amt = Number(r.interestAmount) || 0;
       memberInterestMap[r.memberId] = (memberInterestMap[r.memberId] || 0) + amt;
       grandTotalBungaPinjaman += amt;
     }
   });
+  const memberBungaList = eligibleMembers.map((m) => memberInterestMap[m.id] || 0);
 
-  return eligibleMembers.map((m) => {
-    const isEligibleForJasaUsaha = m.status === 'aktif' || m.status === 'pasif';
-    const jasaUsaha = isEligibleForJasaUsaha ? jasaUsahaPerAnggota : 0;
+  // Alokasi 90% Jasa Usaha, 5% Jasa Simpanan, 5% Jasa Pinjaman.
+  // Jika belum ada basis bunga pinjaman atau simpanan pada tahun RAT (total = 0),
+  // porsi pool yang tidak terpakai digabung ke Jasa Usaha agar 100% hak anggota terdistribusi.
+  const targetPoolSimpanan5 = Math.round(safeTotalAnggotaPool * 0.05);
+  const targetPoolPinjaman5 = Math.round(safeTotalAnggotaPool * 0.05);
 
-    const memberSimpanan = memberSavingsMap[m.id] || 0;
-    const jasaSimpanan = Math.round((memberSimpanan / grandTotalSimpananPokokWajib) * poolJasaSimpanan5);
+  const effectivePoolSimpanan = grandTotalSimpananPokokWajib > 0 ? targetPoolSimpanan5 : 0;
+  const effectivePoolPinjaman = grandTotalBungaPinjaman > 0 ? targetPoolPinjaman5 : 0;
+  const effectivePoolUsaha = safeTotalAnggotaPool - effectivePoolSimpanan - effectivePoolPinjaman;
 
-    const memberBunga = memberInterestMap[m.id] || 0;
-    const jasaPinjaman = grandTotalBungaPinjaman > 0
-      ? Math.round((memberBunga / grandTotalBungaPinjaman) * poolJasaPinjaman5)
-      : 0;
+  const hasAktifPasif = eligibleMembers.some((m) => m.status === 'aktif' || m.status === 'pasif');
+  const usahaWeights = eligibleMembers.map((m) =>
+    hasAktifPasif ? (m.status === 'aktif' || m.status === 'pasif' ? 1 : 0) : 1
+  );
 
+  const jasaUsahaAlloc = allocateExactPool(effectivePoolUsaha, usahaWeights);
+  const jasaSimpananAlloc = allocateExactPool(effectivePoolSimpanan, memberSavingsList);
+  const jasaPinjamanAlloc = allocateExactPool(effectivePoolPinjaman, memberBungaList);
+
+  return eligibleMembers.map((m, idx) => {
+    const jasaUsaha = jasaUsahaAlloc[idx] || 0;
+    const jasaSimpanan = jasaSimpananAlloc[idx] || 0;
+    const jasaPinjaman = jasaPinjamanAlloc[idx] || 0;
     const totalShu = jasaUsaha + jasaSimpanan + jasaPinjaman;
 
     return {
@@ -250,8 +312,8 @@ export function calculateMembersShuDetails(
       jasaSimpanan,
       jasaPinjaman,
       totalShu,
-      simpananPokokWajib: memberSimpanan,
-      bungaPinjaman: memberBunga,
+      simpananPokokWajib: memberSavingsList[idx] || 0,
+      bungaPinjaman: memberBungaList[idx] || 0,
     };
   });
 }

@@ -903,7 +903,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           >
             <div className="flex items-center gap-2 text-amber-800 mb-1">
               <Flame className="w-4 h-4 shrink-0" />
-              <span className="text-xs font-bold truncate">Isi Ulang APAR (Refill)</span>
+              <span className="text-xs font-bold truncate">Isi Ulang APAR</span>
             </div>
             <div className="text-lg font-black font-mono text-amber-950">
               {formatRupiah(aparRefillRpt.netProfit)}

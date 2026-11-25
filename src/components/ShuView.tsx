@@ -5,20 +5,16 @@ import {
   Printer,
   Download,
   Calendar,
-  Layers,
-  ChevronDown,
   TrendingUp,
   CheckCircle2,
   FileSpreadsheet,
-  Building,
   Users,
   Search,
   RefreshCw,
   Receipt,
-  Sparkles,
-  ShieldCheck,
   AlertCircle,
-  Info,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import {
   Member,
@@ -31,9 +27,8 @@ import {
   CooperativeSummary,
   KOPERASI_OFFICIALS,
 } from '../types';
-import { formatRupiah, formatNumber, formatDateIndo } from '../utils/formatters';
+import { formatRupiah, formatDateIndo } from '../utils/formatters';
 import { printHtmlContent } from '../utils/printHelper';
-import { calculateMemberSavings } from '../utils/storage';
 import { calculateCooperativeShu, calculateMembersShuDetails } from '../services/shuService';
 import { isAnggotaUser, isSuperAdmin } from '../utils/permissions';
 
@@ -88,7 +83,6 @@ export const ShuView: React.FC<ShuViewProps> = ({
   userRole = 'pengurus',
   currentUser,
   summary,
-  isFromSupabase = false,
 }) => {
   const effectiveUser: AuthUser | null = currentUser || {
     id: '',
@@ -102,6 +96,18 @@ export const ShuView: React.FC<ShuViewProps> = ({
   const [searchMember, setSearchMember] = useState<string>('');
   const [filterStatus, setFilterStatus] = useState<'semua' | 'aktif' | 'pasif'>('semua');
   const [activeSubTab, setActiveSubTab] = useState<'rekap' | 'rat' | 'anggota'>('rekap');
+  const [showAddRatForm, setShowAddRatForm] = useState<boolean>(false);
+  const [newRatUraian, setNewRatUraian] = useState<string>('');
+  const [newRatNominal, setNewRatNominal] = useState<string>('');
+  const [newRatQty, setNewRatQty] = useState<string>('1');
+
+  const getTxYear = (dateStr?: string | null): number | null => {
+    if (!dateStr) return null;
+    const match = String(dateStr).trim().match(/^(\d{4})/);
+    if (match) return parseInt(match[1], 10);
+    const parsed = new Date(dateStr);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.getFullYear();
+  };
 
   // Single Source of Truth perhitungan SHU dari aktivitas ekonomi riil
   const liveCoopSummary: CooperativeSummary = summary || {
@@ -130,13 +136,17 @@ export const ShuView: React.FC<ShuViewProps> = ({
 
   const shuCalc = calculateCooperativeShu(liveCoopSummary, repayments);
 
-  // Ambil laba riil per unit usaha dari businessReports (tanpa angka fiktif)
-  const getInitialProfit = (unitName: string): number => {
-    if (unitName.includes('Refill')) {
+  // Ambil laba riil per unit usaha dari businessReports & jasa pinjaman tahun RAT
+  const getInitialProfit = (unitName: string, targetYear: number = selectedYear): number => {
+    if (unitName.includes('Isi Ulang APAR') || unitName.includes('Refil')) {
       const u = businessReports.find((r) => r.key === 'apar_refill' || r.unitId === 'apar');
       return u ? Number(u.netProfit) || 0 : 0;
     }
-    if (unitName.includes('Penjualan APAR') || unitName.includes('Alat Kebakaran')) {
+    if (
+      unitName.includes('Penjualan Alat Kebakaran') ||
+      unitName.includes('Penjualan APAR') ||
+      unitName.includes('Alat Kebakaran')
+    ) {
       const u = businessReports.find((r) => r.key === 'apar_sales' || r.unitId === 'alat_kebakaran');
       return u ? Number(u.netProfit) || 0 : 0;
     }
@@ -145,7 +155,9 @@ export const ShuView: React.FC<ShuViewProps> = ({
       return u ? Number(u.netProfit) || 0 : 0;
     }
     if (unitName.includes('Simpan Pinjam')) {
-      return repayments.reduce((acc, r) => acc + (Number(r.interestAmount) || 0), 0);
+      return repayments
+        .filter((r) => getTxYear(r.date) === targetYear)
+        .reduce((acc, r) => acc + (Number(r.interestAmount) || 0), 0);
     }
     if (unitName.includes('Atribut')) {
       const u = businessReports.find((r) => r.key === 'atribut' || r.unitId === 'atribut');
@@ -155,38 +167,54 @@ export const ShuView: React.FC<ShuViewProps> = ({
   };
 
   // 1. REKAPITULASI LABA UNIT USAHA & PERPUTARAN MODAL
-  const defaultUnitLaba: UnitLabaItem[] = [
-    { id: '1', name: 'Refill APAR', laba: getInitialProfit('Refill'), perputaranModal: 0, prosentaseRapb: 20 },
-    { id: '2', name: 'Penjualan APAR', laba: getInitialProfit('Penjualan APAR'), perputaranModal: 0, prosentaseRapb: 25 },
-    { id: '3', name: 'Penjualan Sembako', laba: getInitialProfit('Sembako'), perputaranModal: 0, prosentaseRapb: 15 },
-    { id: '4', name: 'Simpan Pinjam', laba: getInitialProfit('Simpan Pinjam'), perputaranModal: 0, prosentaseRapb: 30 },
-    { id: '5', name: 'Penjualan Atribut', laba: getInitialProfit('Atribut'), perputaranModal: 0, prosentaseRapb: 10 },
+  const buildDefaultUnitLaba = (targetYear: number = selectedYear): UnitLabaItem[] => [
+    { id: '1', name: 'Isi Ulang APAR', laba: getInitialProfit('Isi Ulang APAR', targetYear), perputaranModal: 0, prosentaseRapb: 20 },
+    { id: '2', name: 'Penjualan Alat Kebakaran', laba: getInitialProfit('Penjualan Alat Kebakaran', targetYear), perputaranModal: 0, prosentaseRapb: 25 },
+    { id: '3', name: 'Penjualan Sembako', laba: getInitialProfit('Penjualan Sembako', targetYear), perputaranModal: 0, prosentaseRapb: 15 },
+    { id: '4', name: 'Simpan Pinjam', laba: getInitialProfit('Simpan Pinjam', targetYear), perputaranModal: 0, prosentaseRapb: 30 },
+    { id: '5', name: 'Penjualan Atribut', laba: getInitialProfit('Penjualan Atribut', targetYear), perputaranModal: 0, prosentaseRapb: 10 },
   ];
 
+  const normalizeStoredUnitName = (name: string): string => {
+    const clean = (name || '').trim().toLowerCase();
+    if (clean === 'refill apar' || clean === 'refil apar') return 'Isi Ulang APAR';
+    if (clean === 'penjualan apar') return 'Penjualan Alat Kebakaran';
+    if (clean === 'sembako') return 'Penjualan Sembako';
+    if (clean === 'atribut') return 'Penjualan Atribut';
+    return name;
+  };
+
+  const defaultUnitLaba: UnitLabaItem[] = buildDefaultUnitLaba(selectedYear);
+
   const [unitLabaList, setUnitLabaList] = useState<UnitLabaItem[]>(() => {
-    // Jika data berasal dari Supabase dan belum ada aktivitas transaksi, prioritaskan nilai 0 riil
-    if (isFromSupabase && !shuCalc.hasOperationalActivity) {
-      return defaultUnitLaba;
-    }
     try {
       const saved = localStorage.getItem(STORAGE_KEY_SHU_LABA);
-      return saved ? JSON.parse(saved) : defaultUnitLaba;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((item: UnitLabaItem) => ({
+            ...item,
+            name: normalizeStoredUnitName(item.name),
+          }));
+        }
+      }
     } catch {
-      return defaultUnitLaba;
+      // ignore storage error
     }
+    return defaultUnitLaba;
   });
 
   // 2. BIAYA RAT
   const defaultRatExpenses: RatExpenseItem[] = [
     { id: '1', uraian: 'Narasumber', nominal: 1500000, qty: 1 },
     { id: '2', uraian: 'Uang Kebersihan', nominal: 350000, qty: 1 },
-    { id: '3', uraian: 'Uang Duduk Peserta RAT', nominal: 100000, qty: members.length || 217 },
-    { id: '4', uraian: 'Konsumsi (Nasi Box + Snack)', nominal: 45000, qty: members.length || 217 },
+    { id: '3', uraian: 'Uang Duduk Peserta RAT', nominal: 100000, qty: members.length || 1 },
+    { id: '4', uraian: 'Konsumsi (Nasi Box + Snack)', nominal: 45000, qty: members.length || 1 },
     { id: '5', uraian: 'Banner & Publikasi', nominal: 450000, qty: 1 },
-    { id: '6', uraian: 'Cetak Buku Laporan Pertanggungjawaban', nominal: 35000, qty: members.length || 217 },
+    { id: '6', uraian: 'Cetak Buku Laporan Pertanggungjawaban', nominal: 35000, qty: members.length || 1 },
     { id: '7', uraian: 'Amplop & ATK RAT', nominal: 300000, qty: 1 },
     { id: '8', uraian: 'Uang Pembinaan Organisasi', nominal: 1000000, qty: 1 },
-    { id: '9', uraian: 'Tas Parcel / Souvenir Anggota', nominal: 50000, qty: members.length || 217 },
+    { id: '9', uraian: 'Tas Parcel / Souvenir Anggota', nominal: 50000, qty: members.length || 1 },
     { id: '10', uraian: 'Pembawa Acara (MC)', nominal: 500000, qty: 1 },
     { id: '11', uraian: 'Pra-RAT / Rapat Pleno Pengurus', nominal: 1200000, qty: 1 },
     { id: '12', uraian: 'Doorprize RAT', nominal: 4500000, qty: 1 },
@@ -197,10 +225,14 @@ export const ShuView: React.FC<ShuViewProps> = ({
   const [ratExpenses, setRatExpenses] = useState<RatExpenseItem[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_SHU_RAT);
-      return saved ? JSON.parse(saved) : defaultRatExpenses;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
     } catch {
-      return defaultRatExpenses;
+      // ignore storage error
     }
+    return defaultRatExpenses;
   });
 
   // 3. PERSENTASE PEMBAGIAN SHU (Sesuai ART Koperasi)
@@ -217,10 +249,14 @@ export const ShuView: React.FC<ShuViewProps> = ({
   const [distRules, setDistRules] = useState<ShuDistributionRule[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_SHU_DIST);
-      return saved ? JSON.parse(saved) : defaultDistRules;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
     } catch {
-      return defaultDistRules;
+      // ignore storage error
     }
+    return defaultDistRules;
   });
 
   // Persist edits
@@ -265,11 +301,12 @@ export const ShuView: React.FC<ShuViewProps> = ({
   }));
   const totalBiayaRat = calculatedRatExpenses.reduce((acc, curr) => acc + curr.jumlah, 0);
 
-  // Single Source of Truth dari shuService:
-  // Alokasi pembagian hanya dari surplus usaha riil netShu > 0 (AD/ART Koperasi)
-  const distributableBasis = shuCalc.netShu > 0 ? shuCalc.netShu : 0;
+  // Penghubung Otomatis Tab I -> Tab II (RAB RAT) -> Persentase Pembagian SHU -> Rincian Anggota:
+  // Dasar Pembagian SHU = Total Untuk SHU Unit Usaha (Tab I) dikurangi Total RAB Pelaksanaan RAT
+  const netShuAfterRat = totalUntukShuF - totalBiayaRat;
+  const distributableBasis = Math.max(0, netShuAfterRat);
 
-  // Alokasi Pembagian SHU sesuai AD/ART Koperasi
+  // Alokasi Pembagian SHU sesuai persentase pada tabel 2
   const calculatedDistributions = distRules.map((rule) => {
     const nominal = Math.round((rule.prosentase / 100) * distributableBasis);
     return {
@@ -278,24 +315,19 @@ export const ShuView: React.FC<ShuViewProps> = ({
     };
   });
 
-  // Alokasi Hak Anggota konsisten dari Single Source of Truth shuService
-  const alokasiShuAnggotaTotal = shuCalc.alokasiShuAnggotaTotal;
-
-  const poolJasaUsaha90 = Math.round(alokasiShuAnggotaTotal * 0.90);
-  const poolJasaSimpanan5 = Math.round(alokasiShuAnggotaTotal * 0.05);
-  const poolJasaPinjaman5 = Math.round(alokasiShuAnggotaTotal * 0.05);
-  const eligibleMembersCount = Math.max(
-    1,
-    members.filter((m) => m.status === 'aktif' || m.status === 'pasif').length
+  // Alokasi Hak Anggota mengikuti pos "Untuk Anggota" pada tabel Persentase Pembagian SHU
+  const anggotaDistRule = calculatedDistributions.find((d) =>
+    d.uraian.toLowerCase().includes('anggota')
   );
-  const jasaUsahaPerAnggota = Math.round(poolJasaUsaha90 / eligibleMembersCount);
+  const alokasiShuAnggotaTotal = anggotaDistRule ? anggotaDistRule.nominal : 0;
 
-  // Rincian SHU per Anggota menggunakan shuService
+  // Rincian SHU per Anggota otomatis membaca Simpanan & Bunga Pinjaman di tahun RAT (selectedYear)
   const memberShuDetails = calculateMembersShuDetails(
     members,
     savings,
     repayments,
-    shuCalc.alokasiShuAnggotaTotal
+    alokasiShuAnggotaTotal,
+    selectedYear
   );
 
   // Filter list anggota penerima SHU (eksklusif anggota aktif/pasif, status 'keluar' tidak boleh muncul)
@@ -347,15 +379,6 @@ export const ShuView: React.FC<ShuViewProps> = ({
             <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-red-600 text-white shadow-xs">
               SISA HASIL USAHA PRIBADI ANGGOTA
             </span>
-            {isFromSupabase ? (
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
-                Supabase PostgreSQL
-              </span>
-            ) : (
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40">
-                Cadangan Lokal
-              </span>
-            )}
           </div>
           <h2 className="text-xl font-black text-white">Hak SHU Anggota: {myMember.name}</h2>
           <p className="text-xs text-blue-200 mt-1 font-mono">
@@ -370,38 +393,25 @@ export const ShuView: React.FC<ShuViewProps> = ({
             <div className="text-2xl font-black font-mono text-emerald-700 mt-2">
               {formatRupiah(myShuDetail.totalShu)}
             </div>
-            <div className="text-[11px] text-slate-500 mt-1">Tahun Buku {selectedYear}</div>
           </div>
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
             <span className="text-xs font-bold uppercase text-slate-500">Hak Jasa Usaha</span>
             <div className="text-2xl font-black font-mono text-blue-950 mt-2">
               {formatRupiah(myShuDetail.jasaUsaha)}
             </div>
-            <div className="text-[11px] text-slate-500 mt-1">Porsi 90% hak anggota</div>
           </div>
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
             <span className="text-xs font-bold uppercase text-slate-500">Hak Jasa Simpanan</span>
             <div className="text-2xl font-black font-mono text-indigo-950 mt-2">
               {formatRupiah(myShuDetail.jasaSimpanan)}
             </div>
-            <div className="text-[11px] text-slate-500 mt-1">Basis: {formatRupiah(myShuDetail.simpananPokokWajib)}</div>
           </div>
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
             <span className="text-xs font-bold uppercase text-slate-500">Hak Jasa Pinjaman</span>
             <div className="text-2xl font-black font-mono text-slate-900 mt-2">
               {formatRupiah(myShuDetail.jasaPinjaman)}
             </div>
-            <div className="text-[11px] text-slate-500 mt-1">Basis bunga: {formatRupiah(myShuDetail.bungaPinjaman)}</div>
           </div>
-        </div>
-
-        <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900">
-          <p className="font-semibold">Informasi Transparansi SHU:</p>
-          <p className="mt-1 text-slate-600 leading-relaxed">
-            {shuCalc.netShu <= 0
-              ? 'Belum ada realisasi pembagian SHU untuk Tahun Buku berjalan karena belum ada aktivitas pendapatan operasional unit usaha atau jasa pinjaman yang dibukukan pada database koperasi.'
-              : 'Pembagian SHU dihitung secara proporsional sesuai Anggaran Rumah Tangga (ART) Koperasi Brama Jaya Sejahtera dan disahkan pada Rapat Anggota Tahunan (RAT).'}
-          </p>
         </div>
       </div>
     );
@@ -414,10 +424,39 @@ export const ShuView: React.FC<ShuViewProps> = ({
     );
   };
 
-  const handleUpdateRatExpense = (id: string, field: 'nominal' | 'qty', value: number) => {
+  const handleUpdateRatExpense = (id: string, field: 'uraian' | 'nominal' | 'qty', value: string | number) => {
     setRatExpenses((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, [field]: Math.max(0, value) } : item))
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        if (field === 'uraian') {
+          return { ...item, uraian: String(value) };
+        }
+        return { ...item, [field]: Math.max(0, Number(value) || 0) };
+      })
     );
+  };
+
+  const handleAddRatExpense = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUraian = newRatUraian.trim();
+    if (!cleanUraian) return;
+    const nominalVal = Math.max(0, Number(newRatNominal) || 0);
+    const qtyVal = Math.max(1, Math.round(Number(newRatQty) || 1));
+    const newItem: RatExpenseItem = {
+      id: `rat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      uraian: cleanUraian,
+      nominal: nominalVal,
+      qty: qtyVal,
+    };
+    setRatExpenses((prev) => [...prev, newItem]);
+    setNewRatUraian('');
+    setNewRatNominal('');
+    setNewRatQty('1');
+    setShowAddRatForm(false);
+  };
+
+  const handleDeleteRatExpense = (id: string) => {
+    setRatExpenses((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleUpdateDistRule = (id: string, prosentase: number) => {
@@ -426,8 +465,12 @@ export const ShuView: React.FC<ShuViewProps> = ({
     );
   };
 
+  const handleSyncUnitProfitsForYear = () => {
+    setUnitLabaList(buildDefaultUnitLaba(selectedYear));
+  };
+
   const handleResetToDefault = () => {
-    setUnitLabaList(defaultUnitLaba);
+    setUnitLabaList(buildDefaultUnitLaba(selectedYear));
     setRatExpenses(defaultRatExpenses);
     setDistRules(defaultDistRules);
     localStorage.removeItem(STORAGE_KEY_SHU_LABA);
@@ -511,7 +554,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
             <th style="padding: 6px; border: 1px solid #cbd5e1; text-align: right;">Biaya Ops 2.5% (e)</th>
             <th style="padding: 6px; border: 1px solid #cbd5e1; text-align: right;">Untuk SHU (f=d-e)</th>
             <th style="padding: 6px; border: 1px solid #cbd5e1; text-align: center;">% RAPB (g)</th>
-            <th style="padding: 6px; border: 1px solid #cbd5e1; text-align: right;">RAPB 2026 (h)</th>
+            <th style="padding: 6px; border: 1px solid #cbd5e1; text-align: right;">RAPB ${selectedYear} (h)</th>
           </tr>
         </thead>
         <tbody>
@@ -572,16 +615,15 @@ export const ShuView: React.FC<ShuViewProps> = ({
                 )
                 .join('')}
               <tr style="background: #f8fafc; font-weight: bold;">
-                <td colspan="3" style="padding: 5px 4px; border: 1px solid #cbd5e1;">TOTAL ESTIMASI ANGGARAN RAT (RAB)</td>
-                <td style="padding: 5px 4px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #b91c1c;">${formatRupiah(totalBiayaRat)}</td>
+                <td colspan="3" style="padding: 5px 4px; border: 1px solid #cbd5e1;">TOTAL UNTUK SHU UNIT USAHA (TAB I)</td>
+                <td style="padding: 5px 4px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #0f172a;">${formatRupiah(totalUntukShuF)}</td>
               </tr>
-              <tr style="background: #f1f5f9; font-size: 8.5px; color: #64748b;">
-                <td colspan="4" style="padding: 3px 4px; border: 1px solid #e2e8f0; font-style: italic;">
-                  *RAB Simulasi Pelaksanaan RAT tidak mengurangi SHU riil sampai dibukukan sah di kas (beban kas: ${formatRupiah(shuCalc.totalExpenses)}).
-                </td>
+              <tr style="background: #f8fafc; font-weight: bold;">
+                <td colspan="3" style="padding: 5px 4px; border: 1px solid #cbd5e1;">TOTAL ESTIMASI ANGGARAN RAT (RAB)</td>
+                <td style="padding: 5px 4px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #b91c1c;">- ${formatRupiah(totalBiayaRat)}</td>
               </tr>
               <tr style="background: #ecfdf5; font-weight: bold;">
-                <td colspan="3" style="padding: 5px 4px; border: 1px solid #cbd5e1; color: #065f46;">DASAR ALOKASI SHU OPERASIONAL</td>
+                <td colspan="3" style="padding: 5px 4px; border: 1px solid #cbd5e1; color: #065f46;">DASAR PEMBAGIAN SHU (UNTUK SHU - RAB RAT)</td>
                 <td style="padding: 5px 4px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #047857; font-size: 11px;">${formatRupiah(distributableBasis)}</td>
               </tr>
             </tbody>
@@ -654,24 +696,11 @@ export const ShuView: React.FC<ShuViewProps> = ({
             <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-red-600 text-white shadow-xs">
               SISA HASIL USAHA (SHU)
             </span>
-            {isFromSupabase ? (
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
-                Supabase PostgreSQL
-              </span>
-            ) : (
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40">
-                Cadangan Lokal
-              </span>
-            )}
-            <span className="text-xs text-blue-200 font-semibold">&bull; BJS Digital</span>
           </div>
           <h2 className="text-xl font-black tracking-tight text-white flex items-center gap-2">
             <Scale className="w-5 h-5 text-red-400" />
             Skema & Pembagian Sisa Hasil Usaha
           </h2>
-          <p className="text-blue-100 text-xs mt-0.5 max-w-2xl">
-            Perhitungan SHU komprehensif 5 unit usaha, alokasi biaya RAT, dan pembagian ke {members.filter((m) => m.status !== 'keluar').length} anggota koperasi.
-          </p>
         </div>
 
         <div className="relative z-10 flex flex-wrap items-center gap-2">
@@ -719,74 +748,57 @@ export const ShuView: React.FC<ShuViewProps> = ({
         </div>
       </div>
 
-      {/* Banner Status Aktivitas Ekonomi SHU */}
-      {!shuCalc.hasOperationalActivity ? (
-        <div className="p-4 rounded-xl bg-blue-50/80 border border-blue-200 text-blue-950 text-xs flex items-start gap-3 shadow-2xs">
-          <Info className="w-5 h-5 text-blue-700 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <p className="font-bold text-sm text-blue-950">Status Aktivitas Ekonomi & Realisasi SHU:</p>
-            <p className="text-slate-700 leading-relaxed">
-              Belum ada realisasi pendapatan operasional unit usaha atau pendapatan jasa pinjaman yang dibukukan pada database Supabase (Total Pendapatan Riil: Rp 0, Total Beban: Rp 0). Sesuai kaidah akuntansi yang objektif dan transparan, SHU Bersih Tahun Berjalan tercatat <strong>Rp 0</strong> dan tidak ada pembagian SHU fiktif.
-            </p>
-          </div>
+      {totalUntukShuF > 0 && netShuAfterRat <= 0 && (
+        <div className="px-4 py-3 rounded-xl bg-amber-50/80 border border-amber-200 text-amber-950 text-xs flex items-center gap-2.5">
+          <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+          <span>
+            Total Untuk SHU ({formatRupiah(totalUntukShuF)}) belum melebihi Total RAB RAT ({formatRupiah(totalBiayaRat)}), sehingga Dasar Pembagian SHU = <strong>Rp 0</strong>.
+          </span>
         </div>
-      ) : shuCalc.netShu < 0 ? (
-        <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-200 text-amber-950 text-xs flex items-start gap-3 shadow-2xs">
-          <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <p className="font-bold text-sm text-amber-950">Kondisi Defisit Operasional Tahun Berjalan:</p>
-            <p className="text-slate-700 leading-relaxed">
-              Total beban operasional melebihi pendapatan riil koperasi (SHU Bersih: {formatRupiah(shuCalc.netShu)}). Sesuai aturan akuntansi, nilai defisit ini tercermin secara jujur dan tidak ada alokasi SHU yang dapat dibagikan.
-            </p>
-          </div>
-        </div>
-      ) : null}
+      )}
 
       {/* KPI Overview Summary */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Total Pendapatan Riil */}
+        {/* Total Untuk SHU (Tab I) */}
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
           <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-500">
-            <span>Total Pendapatan Riil</span>
+            <span>Total Untuk SHU</span>
             <span className="p-1.5 rounded-lg bg-blue-50 text-blue-900">
               <Coins className="w-4 h-4" />
             </span>
           </div>
           <div className="mt-3 text-2xl font-black font-mono text-slate-900">
-            {formatRupiah(shuCalc.totalRevenue)}
+            {formatRupiah(totalUntukShuF)}
           </div>
-          <p className="mt-1 text-xs text-slate-400">Unit Usaha & Jasa Pinjaman</p>
         </div>
 
-        {/* Realisasi SHU Bersih */}
+        {/* Total RAB RAT */}
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
           <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-500">
-            <span>SHU Bersih Riil</span>
-            <span className="p-1.5 rounded-lg bg-indigo-50 text-indigo-900">
-              <TrendingUp className="w-4 h-4" />
-            </span>
-          </div>
-          <div className={`mt-3 text-2xl font-black font-mono ${shuCalc.netShu < 0 ? 'text-red-700' : 'text-indigo-950'}`}>
-            {formatRupiah(shuCalc.netShu)}
-          </div>
-          <p className="mt-1 text-xs text-slate-400">Pendapatan dikurangi beban</p>
-        </div>
-
-        {/* Total Beban Riil */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
-          <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-500">
-            <span>Total Beban Riil</span>
+            <span>Total RAB RAT</span>
             <span className="p-1.5 rounded-lg bg-red-50 text-red-800">
               <Receipt className="w-4 h-4" />
             </span>
           </div>
           <div className="mt-3 text-2xl font-black font-mono text-red-950">
-            {formatRupiah(shuCalc.totalExpenses)}
+            {formatRupiah(totalBiayaRat)}
           </div>
-          <p className="mt-1 text-xs text-slate-400">Operasional tercatat di kas</p>
         </div>
 
-        {/* Sisa SHU Dibagikan */}
+        {/* Dasar Pembagian SHU */}
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-500">
+            <span>Dasar Pembagian SHU</span>
+            <span className="p-1.5 rounded-lg bg-indigo-50 text-indigo-900">
+              <TrendingUp className="w-4 h-4" />
+            </span>
+          </div>
+          <div className={`mt-3 text-2xl font-black font-mono ${netShuAfterRat < 0 ? 'text-amber-700' : 'text-indigo-950'}`}>
+            {formatRupiah(distributableBasis)}
+          </div>
+        </div>
+
+        {/* Alokasi Hak Anggota */}
         <div className="bg-white rounded-2xl border-2 border-emerald-500/40 p-5 shadow-xs bg-emerald-50/20">
           <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-emerald-800">
             <span>Alokasi Hak Anggota</span>
@@ -795,11 +807,8 @@ export const ShuView: React.FC<ShuViewProps> = ({
             </span>
           </div>
           <div className="mt-3 text-2xl font-black font-mono text-emerald-700">
-            {formatRupiah(shuCalc.alokasiShuAnggotaTotal)}
+            {formatRupiah(alokasiShuAnggotaTotal)}
           </div>
-          <p className="mt-1 text-xs text-emerald-800 font-semibold">
-            Porsi 40% untuk {members.length} anggota
-          </p>
         </div>
       </div>
 
@@ -838,26 +847,27 @@ export const ShuView: React.FC<ShuViewProps> = ({
           }`}
         >
           <Users className="w-4 h-4" />
-          <span>III. Rincian SHU Per Anggota ({members.length})</span>
+          <span>III. Rincian SHU Per Anggota</span>
         </button>
       </div>
 
-      {/* TAB 1: REKAP LABA & PERPUTARAN MODAL (Page 1 & 2 PDF) */}
+      {/* TAB 1: REKAP LABA & PERPUTARAN MODAL */}
       {activeSubTab === 'rekap' && (
         <div className="bg-white rounded-b-2xl border border-t-0 border-slate-200 p-6 shadow-xs space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-slate-100">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                Tabel Rekapitulasi Laba Unit Usaha & Perputaran Modal
-              </h3>
-              <p className="text-xs text-slate-500">
-                Formula: Sisa Laba (d = b - c) &bull; Biaya Operasional (e = d &times; 2.5%) &bull; Untuk SHU (f = d - e)
-              </p>
-            </div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Tabel Rekapitulasi Laba Unit Usaha & Perputaran Modal
+            </h3>
             {canEditShu && (
-              <span className="text-[11px] text-blue-900 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-lg font-semibold">
-                Mode Edit Super Admin Aktif: Klik angka untuk menyesuaikan
-              </span>
+              <button
+                type="button"
+                onClick={handleSyncUnitProfitsForYear}
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition cursor-pointer"
+                title={`Sinkronkan laba unit usaha & bunga pinjaman Tahun ${selectedYear}`}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Sinkron Data Tahun {selectedYear}</span>
+              </button>
             )}
           </div>
 
@@ -872,7 +882,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
                   <th className="py-3 px-4 text-right">Biaya Ops 2.5% (e)</th>
                   <th className="py-3 px-4 text-right text-emerald-800">Untuk SHU (f = d - e)</th>
                   <th className="py-3 px-4 text-center">% RAPB (g)</th>
-                  <th className="py-3 px-4 text-right">RAPB 2026 (h)</th>
+                  <th className="py-3 px-4 text-right">RAPB {selectedYear} (h)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -957,28 +967,75 @@ export const ShuView: React.FC<ShuViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* 1. Biaya RAT */}
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Receipt className="w-4 h-4 text-red-700" />
-                  1. Rencana Anggaran Biaya (RAB) Pelaksanaan RAT
-                </h3>
-                <p className="text-xs text-slate-500">14 pos simulasi estimasi anggaran operasional RAT</p>
-              </div>
-              <span className="text-xs font-mono font-bold text-red-800 bg-red-50 px-2.5 py-1 rounded-lg">
-                Estimasi RAB: {formatRupiah(totalBiayaRat)}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Receipt className="w-4 h-4 text-red-700" />
+                1. Rencana Anggaran Biaya (RAB) Pelaksanaan RAT
+              </h3>
+              {canEditShu && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddRatForm((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-900 hover:bg-blue-950 text-white text-xs font-bold transition cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah Item</span>
+                </button>
+              )}
             </div>
 
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 flex items-start gap-2.5">
-              <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-              <div className="space-y-0.5">
-                <p className="font-bold text-amber-950">Status Anggaran Simulasi / Perencanaan Internal:</p>
-                <p className="text-slate-700 text-[11px] leading-relaxed">
-                  Tabel ini memuat Rencana Anggaran Biaya (RAB) pelaksanaan RAT. Sesuai kaidah akuntansi, anggaran ini <strong>BUKAN</strong> beban operasional riil buku kas dan <strong>TIDAK</strong> mengurangi SHU riil sampai dibukukan secara sah di <code className="font-mono bg-white px-1 py-0.5 rounded border border-amber-300 text-slate-900">cash_flow_records</code>.
-                </p>
-              </div>
-            </div>
+            {canEditShu && showAddRatForm && (
+              <form
+                onSubmit={handleAddRatExpense}
+                className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
+              >
+                <div className="text-xs font-bold text-slate-800">Tambah Pos Anggaran RAT</div>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Uraian..."
+                    value={newRatUraian}
+                    onChange={(e) => setNewRatUraian(e.target.value)}
+                    required
+                    className="sm:col-span-6 px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-900"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    step={10000}
+                    placeholder="Nominal (Rp)"
+                    value={newRatNominal}
+                    onChange={(e) => setNewRatNominal(e.target.value)}
+                    required
+                    className="sm:col-span-3 px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-900"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="Qty"
+                    value={newRatQty}
+                    onChange={(e) => setNewRatQty(e.target.value)}
+                    required
+                    className="sm:col-span-3 px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-900"
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddRatForm(false)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100 text-xs font-semibold cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Simpan Item
+                  </button>
+                </div>
+              </form>
+            )}
 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -988,64 +1045,95 @@ export const ShuView: React.FC<ShuViewProps> = ({
                     <th className="py-2.5 px-3 text-right">Nominal (Rp)</th>
                     <th className="py-2.5 px-3 text-center">Qty</th>
                     <th className="py-2.5 px-3 text-right">Jumlah (Rp)</th>
+                    {canEditShu && <th className="py-2.5 px-2 text-center">Aksi</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {calculatedRatExpenses.map((r) => (
                     <tr key={r.id} className="hover:bg-slate-50/70 transition">
-                      <td className="py-2.5 px-3 font-medium text-slate-800">{r.uraian}</td>
-                      <td className="py-2.5 px-3 text-right font-mono">
+                      <td className="py-2 px-3 font-medium text-slate-800">
+                        {canEditShu ? (
+                          <input
+                            type="text"
+                            value={r.uraian}
+                            onChange={(e) => handleUpdateRatExpense(r.id, 'uraian', e.target.value)}
+                            className="w-full min-w-[160px] px-2 py-1 text-xs rounded border border-transparent hover:border-slate-200 focus:border-blue-900 focus:bg-white focus:outline-none"
+                          />
+                        ) : (
+                          r.uraian
+                        )}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono">
                         {canEditShu ? (
                           <input
                             type="number"
                             step={10000}
                             value={r.nominal}
                             onChange={(e) => handleUpdateRatExpense(r.id, 'nominal', Number(e.target.value))}
-                            className="w-24 px-1.5 py-0.5 text-right font-mono text-xs rounded border border-slate-200 focus:outline-none"
+                            className="w-24 px-1.5 py-0.5 text-right font-mono text-xs rounded border border-slate-200 focus:outline-none focus:border-blue-900"
                           />
                         ) : (
                           formatRupiah(r.nominal)
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-center">
+                      <td className="py-2 px-3 text-center">
                         {canEditShu ? (
                           <input
                             type="number"
                             min={1}
                             value={r.qty}
                             onChange={(e) => handleUpdateRatExpense(r.id, 'qty', Number(e.target.value))}
-                            className="w-14 px-1 py-0.5 text-center text-xs rounded border border-slate-200 focus:outline-none"
+                            className="w-14 px-1 py-0.5 text-center text-xs rounded border border-slate-200 focus:outline-none focus:border-blue-900"
                           />
                         ) : (
                           r.qty
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900">
+                      <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">
                         {formatRupiah(r.jumlah)}
                       </td>
+                      {canEditShu && (
+                        <td className="py-2 px-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRatExpense(r.id)}
+                            className="p-1 rounded-lg text-slate-400 hover:text-red-700 hover:bg-red-50 transition cursor-pointer"
+                            title="Hapus item RAB"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
+                  {calculatedRatExpenses.length === 0 && (
+                    <tr>
+                      <td colSpan={canEditShu ? 5 : 4} className="py-6 text-center text-slate-400">
+                        Belum ada item RAB RAT. Klik &ldquo;Tambah Item&rdquo; untuk menambahkan kebutuhan anggaran.
+                      </td>
+                    </tr>
+                  )}
+                  <tr className="bg-slate-50 font-semibold border-t border-slate-200 text-slate-700">
+                    <td colSpan={3} className="py-2 px-3 text-[11px] uppercase">
+                      Total Untuk SHU Unit Usaha (Tab I)
+                    </td>
+                    <td colSpan={canEditShu ? 2 : 1} className="py-2 px-3 text-right font-mono text-slate-900 text-xs font-bold">
+                      {formatRupiah(totalUntukShuF)}
+                    </td>
+                  </tr>
                   <tr className="bg-slate-50 font-bold border-t border-slate-200">
                     <td colSpan={3} className="py-2.5 px-3 uppercase text-slate-900">
                       Total Estimasi Anggaran RAT (RAB)
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-red-800 text-xs">
-                      {formatRupiah(totalBiayaRat)}
-                    </td>
-                  </tr>
-                  <tr className="bg-slate-100 font-semibold border-t border-slate-200 text-slate-700">
-                    <td colSpan={3} className="py-2 px-3 text-[11px]">
-                      Beban Operasional Riil Kas (cash_flow_records)
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono text-slate-800 text-xs">
-                      {formatRupiah(shuCalc.totalExpenses)}
+                    <td colSpan={canEditShu ? 2 : 1} className="py-2.5 px-3 text-right font-mono text-red-800 text-xs">
+                      - {formatRupiah(totalBiayaRat)}
                     </td>
                   </tr>
                   <tr className="bg-emerald-50 font-black border-t border-emerald-200">
                     <td colSpan={3} className="py-2.5 px-3 text-emerald-950 uppercase">
-                      Dasar Alokasi SHU Riil (shuService)
+                      Dasar Pembagian SHU (Untuk SHU - RAB RAT)
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-emerald-800 text-sm">
+                    <td colSpan={canEditShu ? 2 : 1} className="py-2.5 px-3 text-right font-mono text-emerald-800 text-sm">
                       {formatRupiah(distributableBasis)}
                     </td>
                   </tr>
@@ -1057,16 +1145,10 @@ export const ShuView: React.FC<ShuViewProps> = ({
           {/* 2. Prosentase Pembagian SHU */}
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Scale className="w-4 h-4 text-blue-900" />
-                  2. Persentase Pembagian SHU
-                </h3>
-                <p className="text-xs text-slate-500">Alokasi cadangan, pengurus, dan anggota</p>
-              </div>
-              <span className="text-xs font-mono font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg">
-                Basis SHU Riil: {formatRupiah(distributableBasis)}
-              </span>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Scale className="w-4 h-4 text-blue-900" />
+                2. Persentase Pembagian SHU
+              </h3>
             </div>
 
             <div className="overflow-x-auto">
@@ -1088,11 +1170,6 @@ export const ShuView: React.FC<ShuViewProps> = ({
                       >
                         <td className="py-3 px-4">
                           <span className="font-semibold">{rule.uraian}</span>
-                          {isAnggota && (
-                            <span className="ml-2 text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">
-                              Hak Anggota Koperasi
-                            </span>
-                          )}
                         </td>
                         <td className="py-3 px-4 text-center">
                           {canEditShu ? (
@@ -1131,44 +1208,29 @@ export const ShuView: React.FC<ShuViewProps> = ({
                 </tbody>
               </table>
             </div>
-
-            {/* Explanatory Callout Box from PDF Scheme */}
-            {distributableBasis <= 0 ? (
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 flex items-start gap-2.5">
-                <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-bold text-slate-900">Belum Ada Surplus Usaha untuk Dialokasikan:</p>
-                  <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
-                    SHU Bersih riil tercatat {formatRupiah(shuCalc.netShu)} (karena belum ada transaksi unit usaha atau pendapatan jasa pinjaman di database). Seluruh alokasi pos pembagian dan hak anggota bernilai <strong>Rp 0</strong>.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="p-4 rounded-xl bg-blue-50 border border-blue-100 text-xs space-y-2 text-slate-700">
-                <h4 className="font-bold text-blue-950 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-blue-700" />
-                  Skema Distribusi Porsi Hak Anggota ({formatRupiah(alokasiShuAnggotaTotal)}):
-                </h4>
-                <ul className="list-disc list-inside space-y-1 text-[11px] text-slate-600">
-                  <li>
-                    <strong>Jasa Usaha 90% ({formatRupiah(poolJasaUsaha90)}):</strong> Dibagikan sama rata ke seluruh anggota aktif & pasif ({formatRupiah(jasaUsahaPerAnggota)} / anggota).
-                  </li>
-                  <li>
-                    <strong>Jasa Simpanan 5% ({formatRupiah(poolJasaSimpanan5)}):</strong> Dibagikan proporsional simpanan pokok & wajib anggota.
-                  </li>
-                  <li>
-                    <strong>Jasa Pinjaman 5% ({formatRupiah(poolJasaPinjaman5)}):</strong> Dibagikan proporsional bunga pinjaman tahun berjalan.
-                  </li>
-                </ul>
-              </div>
-            )}
           </div>
         </div>
       )}
 
-      {/* TAB 3: RINCIAN SHU PER ANGGOTA (Page 4, 5, 6 PDF) */}
+      {/* TAB 3: RINCIAN SHU PER ANGGOTA */}
       {activeSubTab === 'anggota' && (
         <div className="bg-white rounded-b-2xl border border-t-0 border-slate-200 p-6 shadow-xs space-y-4">
+          {/* Ringkasan Sumber Data Simpan Pinjam Tahun RAT */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+            <div>
+              <div className="text-[11px] font-bold uppercase text-slate-500">Jasa Usaha (90%)</div>
+              <div className="text-sm font-black font-mono text-slate-900 mt-0.5">{formatRupiah(sumTotalJasaUsaha)}</div>
+            </div>
+            <div>
+              <div className="text-[11px] font-bold uppercase text-slate-500">Jasa Simpanan (5%)</div>
+              <div className="text-sm font-black font-mono text-blue-950 mt-0.5">{formatRupiah(sumTotalJasaSimpanan)}</div>
+            </div>
+            <div>
+              <div className="text-[11px] font-bold uppercase text-slate-500">Jasa Pinjaman (5%)</div>
+              <div className="text-sm font-black font-mono text-emerald-800 mt-0.5">{formatRupiah(sumTotalJasaPinjaman)}</div>
+            </div>
+          </div>
+
           {/* Controls: Search, Filter, Export */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-slate-100">
             <div className="flex flex-wrap items-center gap-3">
@@ -1190,7 +1252,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
                     filterStatus === 'semua' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                   }`}
                 >
-                  Semua ({members.filter((m) => m.status !== 'keluar').length})
+                  Semua
                 </button>
                 <button
                   onClick={() => setFilterStatus('aktif')}
@@ -1198,7 +1260,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
                     filterStatus === 'aktif' ? 'bg-white text-emerald-800 shadow-xs' : 'text-slate-600'
                   }`}
                 >
-                  Aktif ({members.filter((m) => m.status === 'aktif').length})
+                  Aktif
                 </button>
                 <button
                   onClick={() => setFilterStatus('pasif')}
@@ -1206,7 +1268,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
                     filterStatus === 'pasif' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                   }`}
                 >
-                  Pasif ({members.filter((m) => m.status === 'pasif').length})
+                  Pasif
                 </button>
               </div>
             </div>
@@ -1268,10 +1330,16 @@ export const ShuView: React.FC<ShuViewProps> = ({
                       <td className="py-2.5 px-3 text-right font-mono text-slate-700">
                         {formatRupiah(m.jasaUsaha)}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono text-slate-700">
+                      <td
+                        className="py-2.5 px-3 text-right font-mono text-slate-700"
+                        title={`Simpanan Pokok & Wajib s.d. ${selectedYear}: ${formatRupiah(m.simpananPokokWajib)}`}
+                      >
                         {formatRupiah(m.jasaSimpanan)}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono text-slate-700">
+                      <td
+                        className="py-2.5 px-3 text-right font-mono text-slate-700"
+                        title={`Bunga Pinjaman Tahun ${selectedYear}: ${formatRupiah(m.bungaPinjaman)}`}
+                      >
                         {formatRupiah(m.jasaPinjaman)}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-black text-emerald-700 text-xs">
@@ -1283,7 +1351,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
                 {/* Total Row */}
                 <tr className="bg-slate-50/90 font-black border-t-2 border-slate-300">
                   <td colSpan={3} className="py-3 px-3 uppercase text-slate-900">
-                    TOTAL KONSOLIDASI SELURUH ANGGOTA ({members.filter((m) => m.status !== 'keluar').length})
+                    TOTAL KONSOLIDASI SELURUH ANGGOTA
                   </td>
                   <td className="py-3 px-3 text-right font-mono text-slate-900">
                     {formatRupiah(sumTotalJasaUsaha)}

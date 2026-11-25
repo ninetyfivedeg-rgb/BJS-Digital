@@ -210,8 +210,8 @@ export function calculateBusinessUnitReports(transactions: BusinessUnitTransacti
     apar_sales: {
       unitId: 'alat_kebakaran',
       key: 'apar_sales',
-      unitName: 'Penjualan Alat Proteksi Kebakaran',
-      name: 'Penjualan Alat Proteksi Kebakaran',
+      unitName: 'Penjualan Alat Kebakaran',
+      name: 'Penjualan Alat Kebakaran',
       totalRevenue: 0,
       totalHPP: 0,
       totalOperasional: 0,
@@ -232,8 +232,8 @@ export function calculateBusinessUnitReports(transactions: BusinessUnitTransacti
     sembako: {
       unitId: 'sembako',
       key: 'sembako',
-      unitName: 'Sembako',
-      name: 'Sembako',
+      unitName: 'Penjualan Sembako',
+      name: 'Penjualan Sembako',
       totalRevenue: 0,
       totalHPP: 0,
       totalOperasional: 0,
@@ -243,8 +243,8 @@ export function calculateBusinessUnitReports(transactions: BusinessUnitTransacti
     atribut: {
       unitId: 'atribut',
       key: 'atribut',
-      unitName: 'Atribut',
-      name: 'Atribut',
+      unitName: 'Penjualan Atribut',
+      name: 'Penjualan Atribut',
       totalRevenue: 0,
       totalHPP: 0,
       totalOperasional: 0,
