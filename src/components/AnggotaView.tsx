@@ -43,7 +43,7 @@ interface AnggotaViewProps {
   onAddMember: (newMember: Omit<Member, 'id'>, initialPokok: number) => void;
   onEditMember: (updatedMember: Member) => void;
   onProcessMemberExit?: (input: ProcessMemberExitInput) => Promise<ProcessMemberExitResult>;
-  onDeleteMember?: (memberId: string) => void;
+  onDeleteMember?: (memberId: string) => Promise<{ success: boolean; message: string } | void> | void;
   onShowReceipt?: (receipt: ReceiptData) => void;
   onQuickDeposit: (memberId: string) => void;
   onQuickLoan: (memberId: string) => void;
@@ -87,6 +87,9 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
   const [isProcessingExit, setIsProcessingExit] = useState<boolean>(false);
   const [exitSubmitError, setExitSubmitError] = useState<string | null>(null);
   const [memberToDelete, setMemberToDelete] = useState<Member | null>(null);
+  const [isDeletingMember, setIsDeletingMember] = useState<boolean>(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [memberFeedback, setMemberFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [detailTab, setDetailTab] = useState<'ringkasan' | 'simpanan' | 'pinjaman' | 'kartu'>('ringkasan');
   const [adminSpMode, setAdminSpMode] = useState<'profil_saya' | 'direktori'>('profil_saya');
 
@@ -319,13 +322,30 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
     setEditingMember(null);
   };
 
-  const confirmDeleteMember = () => {
-    if (memberToDelete && onDeleteMember) {
-      onDeleteMember(memberToDelete.id);
+  const confirmDeleteMember = async () => {
+    if (!memberToDelete || !onDeleteMember || isDeletingMember) return;
+    setIsDeletingMember(true);
+    setDeleteError(null);
+    try {
+      const result = await onDeleteMember(memberToDelete.id);
+      if (result && result.success === false) {
+        setDeleteError(result.message || 'Gagal menghapus data anggota.');
+        return;
+      }
       if (selectedMember?.id === memberToDelete.id) {
         setSelectedMember(null);
       }
+      setMemberFeedback({
+        type: 'success',
+        message:
+          (result && result.message) ||
+          `Anggota ${memberToDelete.name} (${memberToDelete.id}) beserta seluruh data historisnya berhasil dihapus permanen.`,
+      });
       setMemberToDelete(null);
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Terjadi kendala saat menghapus data anggota.');
+    } finally {
+      setIsDeletingMember(false);
     }
   };
 
@@ -817,6 +837,32 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
         </div>
       )}
 
+      {memberFeedback && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 shadow-2xs ${
+            memberFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {memberFeedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
+            <span className="font-medium">{memberFeedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMemberFeedback(null)}
+            className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Filter & Search Bar */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="relative flex-1">
@@ -1110,7 +1156,10 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
                               </button>
                               {onDeleteMember && (
                                 <button
-                                  onClick={() => setMemberToDelete(member)}
+                                  onClick={() => {
+                                    setDeleteError(null);
+                                    setMemberToDelete(member);
+                                  }}
                                   title="Hapus Anggota"
                                   className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
                                 >
@@ -1894,23 +1943,34 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
               </div>
 
               <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 leading-relaxed font-medium">
-                ⚠️ <strong>Peringatan Sistem:</strong> Menghapus anggota ini juga akan menghapus seluruh catatan simpanan (pokok & wajib) serta riwayat pinjaman anggota yang bersangkutan dari pembukuan koperasi.
+                ⚠️ <strong>Peringatan Sistem:</strong> Menghapus anggota ini akan menghapus permanen data anggota beserta seluruh catatan simpanan, pinjaman, jadwal/pembayaran angsuran, dan mutasi kas terkait seolah-olah tidak jadi masuk koperasi.
               </div>
+
+              {deleteError && (
+                <div className="mt-3 p-3 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-800 leading-relaxed font-medium">
+                  {deleteError}
+                </div>
+              )}
 
               <div className="mt-5 flex justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setMemberToDelete(null)}
-                  className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                  disabled={isDeletingMember}
+                  onClick={() => {
+                    setDeleteError(null);
+                    setMemberToDelete(null);
+                  }}
+                  className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-100 transition cursor-pointer disabled:opacity-50"
                 >
                   Batal
                 </button>
                 <button
                   type="button"
+                  disabled={isDeletingMember}
                   onClick={confirmDeleteMember}
-                  className="px-4 py-2 text-xs font-black rounded-xl bg-rose-600 hover:bg-rose-700 text-white shadow-md transition cursor-pointer"
+                  className="px-4 py-2 text-xs font-black rounded-xl bg-rose-600 hover:bg-rose-700 text-white shadow-md transition cursor-pointer disabled:opacity-50"
                 >
-                  Ya, Hapus Data Anggota
+                  {isDeletingMember ? 'Menghapus...' : 'Ya, Hapus Data Anggota'}
                 </button>
               </div>
             </div>

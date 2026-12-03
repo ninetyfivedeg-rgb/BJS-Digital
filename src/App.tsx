@@ -48,6 +48,7 @@ import {
   fetchMembersFromSupabase,
   updateMemberInSupabase,
   createMemberInSupabase,
+  deleteMemberFromSupabase,
   processMemberExitInSupabase,
   ProcessMemberExitInput,
   ProcessMemberExitResult,
@@ -774,10 +775,20 @@ export default function App() {
     return res;
   };
 
-  const handleDeleteMember = () => {
-    alert(
-      'Penghapusan anggota dinonaktifkan demi integritas data historis. Silakan ubah status anggota menjadi "Keluar" jika anggota mengundurkan diri.'
-    );
+  const handleDeleteMember = async (
+    memberId: string
+  ): Promise<{ success: boolean; message: string }> => {
+    const res = await deleteMemberFromSupabase(memberId, currentUser);
+    if (!res.success) {
+      return { success: false, message: res.message };
+    }
+    await Promise.all([
+      reloadMembers(),
+      reloadSavings(),
+      reloadLoans(),
+      refreshFinancialAggregates(),
+    ]);
+    return { success: true, message: res.message };
   };
 
   // Savings Handlers

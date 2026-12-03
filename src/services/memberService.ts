@@ -656,3 +656,274 @@ export async function createMemberInSupabase(
     };
   }
 }
+
+/**
+ * Menghapus anggota beserta seluruh data historis terkait secara permanen dari Supabase
+ * (simpanan, pinjaman, jadwal angsuran, pembayaran angsuran, mutasi kas terkait, dan tautan profil).
+ * Khusus Super Admin.
+ */
+export async function deleteMemberFromSupabase(
+  memberId: string,
+  currentUser?: AuthUser | null
+): Promise<{ success: boolean; message: string; error?: string }> {
+  if (!isSuperAdmin(currentUser)) {
+    return {
+      success: false,
+      message: 'Akses ditolak: Hanya Super Admin yang berwenang menghapus data anggota.',
+      error: 'UNAUTHORIZED_ROLE',
+    };
+  }
+
+  const cleanMemberId = memberId?.trim();
+  if (!cleanMemberId) {
+    return {
+      success: false,
+      message: 'ID Anggota tidak valid.',
+      error: 'INVALID_MEMBER_ID',
+    };
+  }
+
+  if (currentUser?.memberId && currentUser.memberId.toLowerCase() === cleanMemberId.toLowerCase()) {
+    return {
+      success: false,
+      message: 'Tidak diperbolehkan menghapus akun keanggotaan Anda sendiri saat sedang aktif login.',
+      error: 'CANNOT_DELETE_SELF',
+    };
+  }
+
+  try {
+    // 1. Pastikan anggota ada di database
+    const { data: existingMember, error: fetchErr } = await supabase
+      .from('members')
+      .select('id, name')
+      .eq('id', cleanMemberId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      return {
+        success: false,
+        message: `Gagal memeriksa data anggota di server: ${fetchErr.message}`,
+        error: fetchErr.message,
+      };
+    }
+
+    if (!existingMember) {
+      return {
+        success: false,
+        message: `Data anggota ${cleanMemberId} tidak ditemukan di database.`,
+        error: 'MEMBER_NOT_FOUND',
+      };
+    }
+
+    // 2. Kumpulkan seluruh ID transaksi historis anggota (simpanan, pinjaman, angsuran)
+    const [loansRes, memberRepaymentsRes, savingsRes] = await Promise.all([
+      supabase.from('loans').select('id').eq('member_id', cleanMemberId),
+      supabase.from('loan_repayments').select('id').eq('member_id', cleanMemberId),
+      supabase.from('savings_transactions').select('id').eq('member_id', cleanMemberId),
+    ]);
+
+    if (loansRes.error) {
+      return {
+        success: false,
+        message: `Gagal membaca riwayat pinjaman anggota: ${loansRes.error.message}`,
+        error: loansRes.error.message,
+      };
+    }
+    if (memberRepaymentsRes.error) {
+      return {
+        success: false,
+        message: `Gagal membaca riwayat angsuran anggota: ${memberRepaymentsRes.error.message}`,
+        error: memberRepaymentsRes.error.message,
+      };
+    }
+    if (savingsRes.error) {
+      return {
+        success: false,
+        message: `Gagal membaca riwayat simpanan anggota: ${savingsRes.error.message}`,
+        error: savingsRes.error.message,
+      };
+    }
+
+    const loanIds = (loansRes.data || []).map((r: any) => String(r.id)).filter(Boolean);
+    const savingsIds = (savingsRes.data || []).map((r: any) => String(r.id)).filter(Boolean);
+    const repaymentIdSet = new Set<string>(
+      (memberRepaymentsRes.data || []).map((r: any) => String(r.id)).filter(Boolean)
+    );
+
+    if (loanIds.length > 0) {
+      const { data: loanRepsData } = await supabase
+        .from('loan_repayments')
+        .select('id')
+        .in('loan_id', loanIds);
+      for (const r of loanRepsData || []) {
+        if (r?.id) repaymentIdSet.add(String(r.id));
+      }
+    }
+
+    const repaymentIds = Array.from(repaymentIdSet);
+
+    // 3. Hapus seluruh mutasi kas terkait (pencairan/admin pinjaman, angsuran, berjangka, pengembalian keluar)
+    const allReferenceIds = Array.from(
+      new Set<string>([...loanIds, ...repaymentIds, ...savingsIds, cleanMemberId])
+    );
+
+    for (let i = 0; i < allReferenceIds.length; i += 100) {
+      const chunk = allReferenceIds.slice(i, i + 100);
+      const { error: cfErr } = await supabase
+        .from('cash_flow_records')
+        .delete()
+        .in('reference_id', chunk);
+      if (cfErr) {
+        return {
+          success: false,
+          message: `Gagal menghapus mutasi kas terkait anggota: ${cfErr.message}`,
+          error: cfErr.message,
+        };
+      }
+    }
+
+    const { error: cfExitErr } = await supabase
+      .from('cash_flow_records')
+      .delete()
+      .ilike('reference_id', `KELUAR-${cleanMemberId}-%`);
+    if (cfExitErr) {
+      return {
+        success: false,
+        message: `Gagal menghapus mutasi kas keluar anggota: ${cfExitErr.message}`,
+        error: cfExitErr.message,
+      };
+    }
+
+    // 4. Hapus jadwal angsuran, pembayaran angsuran, dan pinjaman
+    if (loanIds.length > 0) {
+      const { error: schedErr } = await supabase
+        .from('loan_schedules')
+        .delete()
+        .in('loan_id', loanIds);
+      if (schedErr) {
+        return {
+          success: false,
+          message: `Gagal menghapus jadwal angsuran pinjaman anggota: ${schedErr.message}`,
+          error: schedErr.message,
+        };
+      }
+
+      const { error: repByLoanErr } = await supabase
+        .from('loan_repayments')
+        .delete()
+        .in('loan_id', loanIds);
+      if (repByLoanErr) {
+        return {
+          success: false,
+          message: `Gagal menghapus pembayaran angsuran anggota: ${repByLoanErr.message}`,
+          error: repByLoanErr.message,
+        };
+      }
+    }
+
+    const { error: repByMemberErr } = await supabase
+      .from('loan_repayments')
+      .delete()
+      .eq('member_id', cleanMemberId);
+    if (repByMemberErr) {
+      return {
+        success: false,
+        message: `Gagal menghapus data angsuran anggota: ${repByMemberErr.message}`,
+        error: repByMemberErr.message,
+      };
+    }
+
+    if (loanIds.length > 0) {
+      // Lepas relasi self-referencing Top Up agar penghapusan baris pinjaman tidak terblokir FK
+      await supabase
+        .from('loans')
+        .update({ parent_loan_id: null, topped_up_by_loan_id: null })
+        .eq('member_id', cleanMemberId);
+
+      const { error: loansDelErr } = await supabase
+        .from('loans')
+        .delete()
+        .eq('member_id', cleanMemberId);
+      if (loansDelErr) {
+        return {
+          success: false,
+          message: `Gagal menghapus riwayat pinjaman anggota: ${loansDelErr.message}`,
+          error: loansDelErr.message,
+        };
+      }
+    }
+
+    // 5. Hapus seluruh transaksi simpanan anggota
+    const { error: savDelErr } = await supabase
+      .from('savings_transactions')
+      .delete()
+      .eq('member_id', cleanMemberId);
+    if (savDelErr) {
+      return {
+        success: false,
+        message: `Gagal menghapus riwayat simpanan anggota: ${savDelErr.message}`,
+        error: savDelErr.message,
+      };
+    }
+
+    // 6. Lepas tautan profil login jika anggota sempat dibuatkan akun di tabel profiles
+    try {
+      await supabase
+        .from('profiles')
+        .update({ member_id: null, is_active: false })
+        .eq('member_id', cleanMemberId);
+    } catch (profErr) {
+      console.warn('Peringatan: gagal melepaskan tautan profil anggota:', profErr);
+    }
+
+    // 7. Bersihkan jejak audit_logs milik anggota ini (best-effort jika policy mengizinkan)
+    try {
+      const entityIdsToClean = Array.from(
+        new Set<string>([cleanMemberId, ...savingsIds, ...loanIds, ...repaymentIds])
+      );
+      for (let i = 0; i < entityIdsToClean.length; i += 100) {
+        const chunk = entityIdsToClean.slice(i, i + 100);
+        await supabase.from('audit_logs').delete().in('entity_id', chunk);
+      }
+    } catch (auditErr) {
+      console.warn('Peringatan: jejak audit_logs tidak dihapus:', auditErr);
+    }
+
+    // 8. Hapus data utama anggota dari tabel members
+    const { data: deletedMemberRows, error: memberDelErr } = await supabase
+      .from('members')
+      .delete()
+      .eq('id', cleanMemberId)
+      .select('id');
+
+    if (memberDelErr) {
+      return {
+        success: false,
+        message: `Gagal menghapus data anggota dari tabel members: ${memberDelErr.message}`,
+        error: memberDelErr.message,
+      };
+    }
+
+    if (!deletedMemberRows || deletedMemberRows.length === 0) {
+      return {
+        success: false,
+        message:
+          'Penghapusan data anggota ditolak oleh kebijakan akses database (RLS) atau data sudah terhapus.',
+        error: 'DELETE_NOT_PERMITTED',
+      };
+    }
+
+    return {
+      success: true,
+      message: `Anggota ${existingMember.name} (${cleanMemberId}) beserta seluruh riwayat simpanan, pinjaman, angsuran, dan mutasi kas terkait telah dihapus permanen.`,
+    };
+  } catch (err: any) {
+    console.error('Terjadi pengecualian saat menghapus anggota:', err);
+    return {
+      success: false,
+      message: `Terjadi kendala jaringan saat menghapus anggota: ${err.message || 'Koneksi gagal'}`,
+      error: err.message,
+    };
+  }
+}
+
