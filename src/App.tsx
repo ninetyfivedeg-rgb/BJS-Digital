@@ -43,7 +43,13 @@ import {
   isSuperAdmin,
 } from './utils/permissions';
 import { supabase } from './lib/supabase';
-import { logoutUser, fetchUserProfile, fetchOfficialRoleHolders, OfficialAssignments } from './utils/auth';
+import {
+  logoutUser,
+  fetchUserProfile,
+  fetchOfficialRoleHolders,
+  OfficialAssignments,
+  createMemberLoginAccount,
+} from './utils/auth';
 import {
   fetchMembersFromSupabase,
   updateMemberInSupabase,
@@ -715,7 +721,23 @@ export default function App() {
   };
 
   // Member Handlers
-  const handleAddMember = async (newMemberData: Omit<Member, 'id'>, initialPokok: number) => {
+  const handleAddMember = async (
+    newMemberData: Omit<Member, 'id'>,
+    initialPokok: number,
+    accountOptions?: {
+      autoCreateAccount?: boolean;
+      initialPassword?: string;
+      mustChangePassword?: boolean;
+    }
+  ): Promise<{
+    success: boolean;
+    message: string;
+    memberId?: string;
+    accountCreated?: boolean;
+    accountMessage?: string;
+    loginId?: string;
+    tempPassword?: string;
+  }> => {
     const newId = getNextMemberId(members);
     const newMember: Member = {
       id: newId,
@@ -724,8 +746,10 @@ export default function App() {
 
     const res = await createMemberInSupabase(newMember, currentUser);
     if (!res.success) {
-      alert(`Gagal mendaftarkan anggota: ${res.message}`);
-      return;
+      return {
+        success: false,
+        message: `Gagal mendaftarkan anggota: ${res.message}`,
+      };
     }
 
     if (initialPokok > 0) {
@@ -748,8 +772,43 @@ export default function App() {
       await reloadSavings();
     }
 
+    let accountCreated = false;
+    let accountMessage: string | undefined;
+    const shouldCreateAccount = accountOptions?.autoCreateAccount !== false;
+    const cleanPassword = (accountOptions?.initialPassword || `${newId}-BJS`).trim();
+
+    if (shouldCreateAccount) {
+      const accRes = await createMemberLoginAccount(
+        {
+          memberId: newId,
+          name: newMember.name,
+          unitKerja: newMember.job,
+          password: cleanPassword,
+          mustChangePassword: accountOptions?.mustChangePassword !== false,
+        },
+        currentUser
+      );
+      accountCreated = accRes.success;
+      accountMessage = accRes.message;
+    }
+
     await reloadMembers();
     await refreshFinancialAggregates();
+    await reloadOfficials();
+
+    return {
+      success: true,
+      message: accountCreated
+        ? `Anggota ${newMember.name} (${newId}) berhasil didaftarkan dan akun login otomatis dibuat (Login: ${newId} | Sandi Sementara: ${cleanPassword}).`
+        : shouldCreateAccount
+        ? `Anggota ${newMember.name} (${newId}) berhasil didaftarkan, namun pembuatan akun otomatis terkendala: ${accountMessage}`
+        : `Anggota ${newMember.name} (${newId}) berhasil didaftarkan.`,
+      memberId: newId,
+      accountCreated,
+      accountMessage,
+      loginId: accountCreated ? newId : undefined,
+      tempPassword: accountCreated ? cleanPassword : undefined,
+    };
   };
 
   const handleEditMember = async (updatedMember: Member) => {
@@ -787,6 +846,7 @@ export default function App() {
       reloadSavings(),
       reloadLoans(),
       refreshFinancialAggregates(),
+      reloadOfficials(),
     ]);
     return { success: true, message: res.message };
   };

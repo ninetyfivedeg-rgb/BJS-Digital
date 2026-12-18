@@ -16,13 +16,16 @@ import {
   EyeOff,
   Copy,
   Check,
+  UserPlus,
 } from 'lucide-react';
 import { AuthUser, BusinessUnitId, Member, UserProfileRecord, UserRole } from '../types';
 import {
   adminResetUserPassword,
+  createMemberLoginAccountsBatch,
   fetchAllUserProfiles,
   updateUserProfileAssignment,
 } from '../utils/auth';
+import { ADMIN_MANAGE_MEMBER_ACCOUNT_SQL } from '../utils/memberAccountSetupSql';
 import { getRoleDisplayLabel, ROLE_TO_MANAGED_UNIT } from '../utils/permissions';
 
 interface UserManagementViewProps {
@@ -49,6 +52,15 @@ const UNIT_OPTIONS: { value: '' | BusinessUnitId; label: string }[] = [
   { value: 'sembako', label: 'Unit Penjualan Sembako' },
   { value: 'atribut', label: 'Unit Penjualan Atribut' },
 ];
+
+const generateTempPassword = () => {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  let randomPart = '';
+  for (let i = 0; i < 6; i++) {
+    randomPart += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return `BJS-${randomPart}`;
+};
 
 export const UserManagementView: React.FC<UserManagementViewProps> = ({
   currentUser,
@@ -79,6 +91,14 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  // Batch Sync Missing Member Accounts States
+  const [syncPassword, setSyncPassword] = useState(() => generateTempPassword());
+  const [syncMustChange, setSyncMustChange] = useState(true);
+  const [isSyncingAccounts, setIsSyncingAccounts] = useState(false);
+  const [copiedSyncPass, setCopiedSyncPass] = useState(false);
+  const [showSqlSetupBox, setShowSqlSetupBox] = useState(false);
+  const [copiedSqlSetup, setCopiedSqlSetup] = useState(false);
+
   // Reset Password Modal States
   const [resetTarget, setResetTarget] = useState<UserProfileRecord | null>(null);
   const [tempPassword, setTempPassword] = useState('');
@@ -87,15 +107,6 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const [isResettingPassword, setIsResettingPassword] = useState(false);
   const [resetModalError, setResetModalError] = useState<string | null>(null);
   const [copiedTempPass, setCopiedTempPass] = useState(false);
-
-  const generateTempPassword = () => {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
-    let randomPart = '';
-    for (let i = 0; i < 6; i++) {
-      randomPart += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    return `BJS-${randomPart}`;
-  };
 
   const loadProfiles = useCallback(async () => {
     setIsLoading(true);
@@ -152,6 +163,68 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       inactiveCount,
     };
   }, [profiles]);
+
+  const membersWithoutAccounts = useMemo(() => {
+    const existingMemberIds = new Set(
+      profiles
+        .map((p) => (p.memberId || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+    return members.filter(
+      (m) => m.status !== 'keluar' && m.id && !existingMemberIds.has(m.id.trim().toUpperCase())
+    );
+  }, [members, profiles]);
+
+  const handleSyncMissingAccounts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSyncingAccounts || membersWithoutAccounts.length === 0) return;
+
+    const cleanPass = syncPassword.trim();
+    if (cleanPass.length < 6) {
+      setFeedback({ type: 'error', text: 'Kata sandi awal minimal harus 6 karakter.' });
+      return;
+    }
+
+    setIsSyncingAccounts(true);
+    setFeedback(null);
+
+    const res = await createMemberLoginAccountsBatch(
+      membersWithoutAccounts.map((m) => ({
+        memberId: m.id,
+        name: m.name,
+        unitKerja: m.job,
+      })),
+      cleanPass,
+      syncMustChange,
+      currentUser
+    );
+
+    setIsSyncingAccounts(false);
+
+    if (res.createdCount > 0) {
+      setFeedback({
+        type: res.failedCount > 0 ? 'error' : 'success',
+        text: `${res.message} Sandi awal: ${cleanPass}`,
+      });
+      if (res.needsBackendSetup) {
+        setShowSqlSetupBox(true);
+      } else {
+        setShowSqlSetupBox(false);
+      }
+      await loadProfiles();
+      if (onProfilesUpdated) {
+        onProfilesUpdated();
+      }
+    } else {
+      if (res.needsBackendSetup) {
+        setShowSqlSetupBox(true);
+      }
+      setFeedback({
+        type: 'error',
+        text: res.message || 'Gagal membuat akun login untuk anggota yang belum terdaftar.',
+      });
+    }
+  };
 
   const openEditModal = (p: UserProfileRecord) => {
     setEditingProfile(p);
@@ -299,20 +372,74 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
 
       {feedback && (
         <div
-          className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between ${
+          className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 ${
             feedback.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
               : 'bg-rose-50 border-rose-200 text-rose-800'
           }`}
         >
-          <span>{feedback.text}</span>
+          <span className="leading-relaxed">{feedback.text}</span>
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="p-1 hover:opacity-70 cursor-pointer"
+            className="p-1 hover:opacity-70 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+      )}
+
+      {showSqlSetupBox && (
+        <div className="p-5 rounded-2xl border border-blue-300 bg-blue-50/90 space-y-3 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-black text-blue-950">
+                Aktifkan Auto-Buat &amp; Hapus Akun Anggota (1 Kali Setup di Supabase SQL Editor)
+              </h4>
+              <p className="text-blue-900 mt-0.5 leading-relaxed">
+                Agar sistem bisa membuat &amp; menghapus akun login anggota langsung tanpa terkena batas kirim email Supabase (<code>email rate limit exceeded</code>), jalankan script SQL ini satu kali di Supabase:
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(ADMIN_MANAGE_MEMBER_ACCOUNT_SQL);
+                  setCopiedSqlSetup(true);
+                  setTimeout(() => setCopiedSqlSetup(false), 2500);
+                } catch {
+                  // Abaikan jika clipboard diblokir browser
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-900 hover:bg-blue-950 text-white font-bold shadow-xs cursor-pointer shrink-0 self-start sm:self-auto"
+            >
+              {copiedSqlSetup ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-300" />
+                  <span>Script SQL Tersalin</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Salin Script SQL</span>
+                </>
+              )}
+            </button>
+          </div>
+          <ol className="list-decimal list-inside space-y-1 text-blue-950 font-medium">
+            <li>
+              Buka <strong>Supabase Dashboard</strong> project Anda &rarr; pilih menu <strong>SQL Editor</strong> &rarr; klik <strong>New query</strong>.
+            </li>
+            <li>
+              Klik tombol <strong>Salin Script SQL</strong> di atas, tempel ke editor, lalu klik <strong>Run</strong>.
+            </li>
+            <li>
+              Kembali ke halaman ini lalu klik tombol <strong>Buat Akun Login</strong> lagi.
+            </li>
+          </ol>
+          <pre className="max-h-40 overflow-auto p-3 rounded-xl bg-slate-900 text-slate-100 text-[10px] font-mono leading-relaxed select-all">
+            {ADMIN_MANAGE_MEMBER_ACCOUNT_SQL}
+          </pre>
         </div>
       )}
 
@@ -346,6 +473,124 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
           <p className="text-2xl font-black font-mono text-rose-700">{counts.inactiveCount}</p>
         </div>
       </div>
+
+      {/* Sync Anggota yang Belum Punya Akun Login */}
+      {!isLoading && !error && membersWithoutAccounts.length > 0 && (
+        <form
+          onSubmit={handleSyncMissingAccounts}
+          className="rounded-2xl border border-amber-300 bg-amber-50/80 p-5 shadow-xs space-y-3.5"
+        >
+          <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                <UserPlus className="w-3.5 h-3.5" />
+                {membersWithoutAccounts.length} Anggota Belum Memiliki Akun Login
+              </div>
+              <h4 className="text-sm font-black text-slate-900">
+                Sinkronkan Anggota Baru ke Manajemen Role Pengguna
+              </h4>
+              <p className="text-xs text-slate-700 leading-relaxed">
+                Anggota berikut sudah terdaftar di menu <strong>Anggota</strong> tetapi belum memiliki akun di tabel{' '}
+                <code>profiles</code> sehingga belum muncul di daftar di bawah ini:
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {membersWithoutAccounts.slice(0, 10).map((m) => (
+              <span
+                key={m.id}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-amber-200 text-[11px] font-semibold text-slate-800"
+              >
+                <span className="font-mono font-bold text-blue-900">{m.id}</span>
+                <span>•</span>
+                <span>{m.name}</span>
+              </span>
+            ))}
+            {membersWithoutAccounts.length > 10 && (
+              <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-bold">
+                +{membersWithoutAccounts.length - 10} anggota lainnya
+              </span>
+            )}
+          </div>
+
+          <div className="pt-2 border-t border-amber-200/80 flex flex-col lg:flex-row lg:items-end justify-between gap-3 text-xs">
+            <div className="flex-1 max-w-md space-y-1">
+              <div className="flex items-center justify-between">
+                <label className="font-bold text-slate-800">
+                  Kata Sandi Awal Massal (Min. 6 Karakter)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSyncPassword(generateTempPassword());
+                    setCopiedSyncPass(false);
+                  }}
+                  className="text-[11px] font-bold text-blue-900 hover:underline cursor-pointer"
+                >
+                  Buat Acak
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  required
+                  minLength={6}
+                  value={syncPassword}
+                  onChange={(e) => setSyncPassword(e.target.value)}
+                  className="flex-1 px-3 py-2 rounded-lg border border-amber-300 bg-white font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(syncPassword);
+                      setCopiedSyncPass(true);
+                      setTimeout(() => setCopiedSyncPass(false), 2000);
+                    } catch {
+                      // Abaikan jika browser memblokir clipboard
+                    }
+                  }}
+                  className="px-3 py-2 rounded-lg border border-amber-200 bg-white hover:bg-amber-100 text-slate-700 font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {copiedSyncPass ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span className="text-emerald-700">Tersalin</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Salin</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-800 cursor-pointer pb-2">
+              <input
+                type="checkbox"
+                checked={syncMustChange}
+                onChange={(e) => setSyncMustChange(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              <span>Wajibkan ganti sandi saat login pertama</span>
+            </label>
+
+            <button
+              type="submit"
+              disabled={isSyncingAccounts || syncPassword.trim().length < 6}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-950 text-white font-black text-xs shadow-xs transition cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              <UserPlus className="w-4 h-4" />
+              {isSyncingAccounts
+                ? 'Membuat Akun...'
+                : `Buat Akun Login (${membersWithoutAccounts.length} Anggota)`}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Filters & Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">

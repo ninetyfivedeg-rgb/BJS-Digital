@@ -1,5 +1,6 @@
+import { createClient } from '@supabase/supabase-js';
 import { AuthUser, BusinessUnitId, Member, UserProfileRecord, UserRole } from '../types';
-import { supabase } from '../lib/supabase';
+import { supabase, cleanSupabaseUrl, supabasePublishableKey } from '../lib/supabase';
 import { isSuperAdmin, normalizeRole, ROLE_TO_MANAGED_UNIT } from './permissions';
 import { sanitizeUuid } from './storage';
 
@@ -14,6 +15,15 @@ export function mapUsernameToEmail(usernameInput: string): string {
     return clean;
   }
   return `${clean}@bjsdigital.local`;
+}
+
+export function getLoginEmailCandidates(usernameInput: string): string[] {
+  const clean = usernameInput.trim().toLowerCase();
+  if (!clean) return [];
+  if (clean.includes('@')) {
+    return [clean];
+  }
+  return [`${clean}@bjsdigital.local`, `${clean}@bjsdigital.id`];
 }
 
 /**
@@ -112,16 +122,39 @@ export async function authenticateUser(
     };
   }
 
-  const email = mapUsernameToEmail(cleanUser);
+  const emailCandidates = getLoginEmailCandidates(cleanUser);
 
   try {
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email,
-      password: passwordInput,
-    });
+    let authData: { user: any } | null = null;
+    let lastError: any = null;
 
-    if (error) {
-      const msg = error.message.toLowerCase();
+    for (let i = 0; i < emailCandidates.length; i++) {
+      const candidateEmail = emailCandidates[i];
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: candidateEmail,
+        password: passwordInput,
+      });
+
+      if (!error && data?.user) {
+        authData = data;
+        lastError = null;
+        break;
+      }
+
+      lastError = error;
+      const errMsg = (error?.message || '').toLowerCase();
+      const isCredentialMismatch =
+        errMsg.includes('invalid login credentials') ||
+        errMsg.includes('invalid_grant') ||
+        errMsg.includes('user not found');
+
+      if (!isCredentialMismatch || i === emailCandidates.length - 1) {
+        break;
+      }
+    }
+
+    if (lastError) {
+      const msg = (lastError.message || '').toLowerCase();
       if (
         msg.includes('invalid login credentials') ||
         msg.includes('invalid_grant') ||
@@ -150,9 +183,9 @@ export async function authenticateUser(
       }
 
       console.warn('Supabase Auth response details:', {
-        status: error.status,
-        name: error.name,
-        message: error.message,
+        status: lastError.status,
+        name: lastError.name,
+        message: lastError.message,
       });
 
       return {
@@ -161,7 +194,8 @@ export async function authenticateUser(
       };
     }
 
-    if (!data.user) {
+    const data = authData;
+    if (!data?.user) {
       return {
         success: false,
         error: 'Data pengguna tidak ditemukan setelah proses autentikasi berhasil.',
@@ -497,6 +531,633 @@ export async function adminResetUserPassword(
       error: err?.message,
     };
   }
+}
+
+function isEdgeFunctionUnavailableError(err: any): boolean {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const status = err?.context?.status ?? err?.status;
+  return (
+    status === 404 ||
+    err?.name === 'FunctionsFetchError' ||
+    msg.includes('failed to send') ||
+    msg.includes('404') ||
+    msg.includes('not found') ||
+    msg.includes('relay error')
+  );
+}
+
+function isRpcMissingError(err: any): boolean {
+  const code = String(err?.code || '').toUpperCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    msg.includes('could not find the function') ||
+    msg.includes('does not exist')
+  );
+}
+
+async function callManageMemberAccountRpc(params: {
+  action: 'create' | 'delete';
+  memberId: string;
+  name?: string;
+  unitKerja?: string | null;
+  password?: string;
+  mustChangePassword?: boolean;
+}): Promise<{
+  rpcMissing?: boolean;
+  success: boolean;
+  deletedCount?: number;
+  message: string;
+  error?: string;
+}> {
+  const { data, error } = await supabase.rpc('admin_manage_member_account', {
+    p_action: params.action,
+    p_member_id: params.memberId,
+    p_name: params.name ?? null,
+    p_unit_kerja: params.unitKerja ?? null,
+    p_password: params.password ?? null,
+    p_must_change_password: params.mustChangePassword ?? true,
+  });
+
+  if (error) {
+    if (isRpcMissingError(error)) {
+      return {
+        rpcMissing: true,
+        success: false,
+        message: error.message,
+        error: error.code || error.message,
+      };
+    }
+    return {
+      success: false,
+      message: error.message,
+      error: error.message,
+    };
+  }
+
+  if (data && typeof data === 'object') {
+    return {
+      success: Boolean((data as any).success),
+      deletedCount: Number((data as any).deletedCount) || 0,
+      message: String((data as any).message || ''),
+      error: (data as any).success ? undefined : String((data as any).message || ''),
+    };
+  }
+
+  return {
+    success: true,
+    message: 'Operasi akun anggota berhasil dijalankan.',
+  };
+}
+
+async function fallbackSignUpMemberAccount(params: {
+  memberId: string;
+  name: string;
+  unitKerja?: string | null;
+  password: string;
+  mustChangePassword: boolean;
+}): Promise<{ success: boolean; message: string; error?: string }> {
+  const cleanMemberId = params.memberId.trim().toUpperCase();
+  const cleanName = params.name.trim() || cleanMemberId;
+  // Gunakan domain .id untuk signUp publik karena GoTrue Supabase menolak TLD .local pada endpoint signup publik
+  const email = `${cleanMemberId.toLowerCase()}@bjsdigital.id`;
+
+  if (!supabasePublishableKey || cleanSupabaseUrl.includes('placeholder.supabase.co')) {
+    return {
+      success: false,
+      message: 'Konfigurasi Supabase belum lengkap untuk membuat akun login.',
+      error: 'SUPABASE_NOT_CONFIGURED',
+    };
+  }
+
+  // Cek lebih dulu apakah profil sudah ada
+  const { data: existingProfile } = await supabase
+    .from('profiles')
+    .select('id')
+    .ilike('member_id', cleanMemberId)
+    .maybeSingle();
+
+  if (existingProfile?.id) {
+    return {
+      success: true,
+      message: `Akun login untuk ${cleanMemberId} sudah terdaftar di Manajemen Role Pengguna.`,
+    };
+  }
+
+  // Gunakan client terisolasi agar sesi Super Admin yang sedang login tidak tertimpa
+  const memoryStorage: Record<string, string> = {};
+  const ephemeralClient = createClient(cleanSupabaseUrl, supabasePublishableKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+      storage: {
+        getItem: (key) => memoryStorage[key] ?? null,
+        setItem: (key, val) => {
+          memoryStorage[key] = val;
+        },
+        removeItem: (key) => {
+          delete memoryStorage[key];
+        },
+      },
+    },
+  });
+
+  let targetUserId: string | null = null;
+  let hasActiveSession = false;
+  let isEmailConfirmed = false;
+
+  const { data: signUpData, error: signUpErr } = await ephemeralClient.auth.signUp({
+    email,
+    password: params.password,
+    options: {
+      data: {
+        member_id: cleanMemberId,
+        name: cleanName,
+        role: 'anggota',
+        unit_kerja: params.unitKerja || null,
+      },
+    },
+  });
+
+  if (signUpErr) {
+    const rawMsg = signUpErr.message || 'Gagal mendaftarkan akun login anggota.';
+    const lowerMsg = rawMsg.toLowerCase();
+
+    if (lowerMsg.includes('already') || lowerMsg.includes('registered') || lowerMsg.includes('exists')) {
+      const { data: signInData, error: signInErr } = await ephemeralClient.auth.signInWithPassword({
+        email,
+        password: params.password,
+      });
+      if (!signInErr && signInData?.user?.id) {
+        targetUserId = signInData.user.id;
+        hasActiveSession = Boolean(signInData.session?.access_token);
+        isEmailConfirmed = true;
+      } else {
+        return {
+          success: false,
+          message: `Email internal ${email} sudah terdaftar di Auth tetapi belum ada di tabel profiles. Deploy Edge Function "manage-member-account" untuk menyinkronkan akun ini.`,
+          error: rawMsg,
+        };
+      }
+    } else {
+      return {
+        success: false,
+        message: `Edge Function "manage-member-account" belum terpasang di Supabase dan pendaftaran langsung ditolak (${rawMsg}). Silakan deploy Edge Function "manage-member-account" di Supabase Dashboard.`,
+        error: rawMsg,
+      };
+    }
+  } else {
+    targetUserId = signUpData?.user?.id || null;
+    hasActiveSession = Boolean(signUpData?.session?.access_token);
+    isEmailConfirmed = Boolean(
+      signUpData?.session?.access_token ||
+        signUpData?.user?.email_confirmed_at ||
+        (signUpData?.user as any)?.confirmed_at
+    );
+  }
+
+  if (!targetUserId) {
+    return {
+      success: false,
+      message: 'Pendaftaran Auth tidak mengembalikan ID pengguna.',
+      error: 'MISSING_USER_ID',
+    };
+  }
+
+  const profileRow = {
+    id: targetUserId,
+    role: 'anggota' as const,
+    member_id: cleanMemberId,
+    name: cleanName,
+    unit_kerja: params.unitKerja || null,
+    managed_unit: null,
+    is_active: true,
+    must_change_password: params.mustChangePassword,
+  };
+
+  // Pastikan baris di tabel profiles tersedia dan lengkap
+  const { data: profileAfterTrigger } = await supabase
+    .from('profiles')
+    .select('id')
+    .eq('id', targetUserId)
+    .maybeSingle();
+
+  let profileError: string | null = null;
+
+  if (!profileAfterTrigger?.id) {
+    const { error: adminUpsertErr } = await supabase
+      .from('profiles')
+      .upsert(profileRow, { onConflict: 'id' });
+
+    if (adminUpsertErr) {
+      if (hasActiveSession) {
+        const { error: selfUpsertErr } = await ephemeralClient
+          .from('profiles')
+          .upsert(profileRow, { onConflict: 'id' });
+        if (selfUpsertErr) {
+          profileError = selfUpsertErr.message;
+        }
+      } else {
+        profileError = adminUpsertErr.message;
+      }
+    }
+  } else {
+    const { error: adminUpdateErr } = await supabase
+      .from('profiles')
+      .update({
+        member_id: cleanMemberId,
+        name: cleanName,
+        unit_kerja: params.unitKerja || null,
+        must_change_password: params.mustChangePassword,
+      })
+      .eq('id', targetUserId);
+
+    if (adminUpdateErr && hasActiveSession) {
+      await ephemeralClient
+        .from('profiles')
+        .update({
+          member_id: cleanMemberId,
+          name: cleanName,
+          unit_kerja: params.unitKerja || null,
+          must_change_password: params.mustChangePassword,
+        })
+        .eq('id', targetUserId);
+    }
+  }
+
+  if (profileError) {
+    return {
+      success: false,
+      message: `Akun Auth berhasil dibuat (${email}), tetapi penulisan tabel profiles diblokir RLS (${profileError}). Deploy Edge Function "manage-member-account" atau izinkan Super Admin INSERT ke tabel profiles.`,
+      error: profileError,
+    };
+  }
+
+  return {
+    success: true,
+    message: isEmailConfirmed
+      ? `Akun login anggota ${cleanName} (${cleanMemberId}) berhasil dibuat.`
+      : `Akun ${cleanName} (${cleanMemberId}) dibuat, namun pengaturan "Confirm Email" Supabase masih aktif — nonaktifkan Confirm Email di Authentication > Providers > Email atau deploy Edge Function "manage-member-account" agar anggota langsung bisa login.`,
+  };
+}
+
+/**
+ * Membuat akun login Supabase Auth + profil `profiles` untuk anggota baru/eksisting (khusus Super Admin).
+ */
+export async function createMemberLoginAccount(
+  params: {
+    memberId: string;
+    name: string;
+    unitKerja?: string | null;
+    password: string;
+    mustChangePassword?: boolean;
+  },
+  currentUser?: AuthUser | null
+): Promise<{ success: boolean; message: string; error?: string; needsBackendSetup?: boolean }> {
+  if (!isSuperAdmin(currentUser)) {
+    return {
+      success: false,
+      message: 'Akses ditolak: Hanya Super Admin yang berwenang membuat akun anggota.',
+      error: 'UNAUTHORIZED_ROLE',
+    };
+  }
+
+  const cleanPass = (params.password || '').trim();
+  if (cleanPass.length < 6) {
+    return {
+      success: false,
+      message: 'Kata sandi awal minimal harus 6 karakter.',
+      error: 'INVALID_PASSWORD_LENGTH',
+    };
+  }
+
+  const tryRpcAndFallback = async (): Promise<{
+    success: boolean;
+    message: string;
+    error?: string;
+    needsBackendSetup?: boolean;
+  }> => {
+    const rpcRes = await callManageMemberAccountRpc({
+      action: 'create',
+      memberId: params.memberId,
+      name: params.name,
+      unitKerja: params.unitKerja || null,
+      password: cleanPass,
+      mustChangePassword: params.mustChangePassword !== false,
+    });
+
+    if (!rpcRes.rpcMissing) {
+      return {
+        success: rpcRes.success,
+        message: rpcRes.message,
+        error: rpcRes.error,
+      };
+    }
+
+    const fallbackRes = await fallbackSignUpMemberAccount({
+      ...params,
+      password: cleanPass,
+      mustChangePassword: params.mustChangePassword !== false,
+    });
+    return {
+      ...fallbackRes,
+      needsBackendSetup: !fallbackRes.success,
+    };
+  };
+
+  try {
+    const { data, error } = await supabase.functions.invoke('manage-member-account', {
+      body: {
+        action: 'create',
+        memberId: params.memberId,
+        name: params.name,
+        unitKerja: params.unitKerja || null,
+        password: cleanPass,
+        mustChangePassword: params.mustChangePassword !== false,
+      },
+    });
+
+    if (error) {
+      if (isEdgeFunctionUnavailableError(error)) {
+        return await tryRpcAndFallback();
+      }
+      return {
+        success: false,
+        message: `Gagal membuat akun login anggota: ${error.message}`,
+        error: error.message,
+      };
+    }
+
+    if (data && data.success === false) {
+      return {
+        success: false,
+        message: data.message || 'Gagal membuat akun login anggota.',
+        error: data.message,
+      };
+    }
+
+    return {
+      success: true,
+      message:
+        data?.message ||
+        `Akun login untuk ${params.name} (${params.memberId}) berhasil dibuat dan masuk ke Manajemen Role Pengguna.`,
+    };
+  } catch (err: any) {
+    if (isEdgeFunctionUnavailableError(err)) {
+      return await tryRpcAndFallback();
+    }
+    return {
+      success: false,
+      message: err?.message || 'Terjadi kesalahan saat membuat akun login anggota.',
+      error: err?.message,
+    };
+  }
+}
+
+/**
+ * Membuat akun login secara massal untuk anggota yang sudah terdaftar di tabel `members`
+ * tetapi belum memiliki baris di `profiles`.
+ */
+export async function createMemberLoginAccountsBatch(
+  items: Array<{ memberId: string; name: string; unitKerja?: string | null }>,
+  defaultPassword: string,
+  mustChangePassword: boolean,
+  currentUser?: AuthUser | null
+): Promise<{
+  success: boolean;
+  createdCount: number;
+  failedCount: number;
+  message: string;
+  needsBackendSetup?: boolean;
+}> {
+  if (!isSuperAdmin(currentUser)) {
+    return {
+      success: false,
+      createdCount: 0,
+      failedCount: items.length,
+      message: 'Akses ditolak: Hanya Super Admin yang berwenang membuat akun anggota.',
+    };
+  }
+
+  const cleanPass = defaultPassword.trim();
+  if (cleanPass.length < 6) {
+    return {
+      success: false,
+      createdCount: 0,
+      failedCount: items.length,
+      message: 'Kata sandi awal minimal harus 6 karakter.',
+    };
+  }
+
+  let createdCount = 0;
+  let failedCount = 0;
+  let lastErrorMessage = '';
+  let confirmWarning = '';
+  let needsBackendSetup = false;
+
+  const chunkSize = 10;
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize);
+    const { data, error } = await supabase.functions.invoke('manage-member-account', {
+      body: {
+        action: 'create_batch',
+        members: chunk,
+        password: cleanPass,
+        mustChangePassword,
+      },
+    });
+
+    if (error) {
+      if (isEdgeFunctionUnavailableError(error)) {
+        let rpcAvailable = true;
+
+        for (let idx = 0; idx < chunk.length; idx++) {
+          const item = chunk[idx];
+
+          if (rpcAvailable) {
+            const rpcRes = await callManageMemberAccountRpc({
+              action: 'create',
+              memberId: item.memberId,
+              name: item.name,
+              unitKerja: item.unitKerja,
+              password: cleanPass,
+              mustChangePassword,
+            });
+
+            if (!rpcRes.rpcMissing) {
+              if (rpcRes.success) createdCount += 1;
+              else {
+                failedCount += 1;
+                lastErrorMessage = rpcRes.message;
+              }
+              continue;
+            }
+            rpcAvailable = false;
+          }
+
+          const singleRes = await fallbackSignUpMemberAccount({
+            memberId: item.memberId,
+            name: item.name,
+            unitKerja: item.unitKerja,
+            password: cleanPass,
+            mustChangePassword,
+          });
+
+          if (singleRes.success) {
+            createdCount += 1;
+            if (singleRes.message.includes('Confirm Email') && !confirmWarning) {
+              confirmWarning =
+                ' Catatan: pengaturan "Confirm Email" Supabase masih aktif — nonaktifkan Confirm Email di Authentication > Providers > Email atau jalankan Script SQL Setup agar anggota bisa langsung login.';
+            }
+          } else {
+            const remainingInChunk = chunk.length - idx;
+            const remainingAfterChunk = items.length - (i + chunk.length);
+            const lowerMsg = (singleRes.message || '').toLowerCase();
+            if (
+              lowerMsg.includes('rate limit') ||
+              lowerMsg.includes('signups not allowed') ||
+              lowerMsg.includes('email address')
+            ) {
+              failedCount += remainingInChunk + remainingAfterChunk;
+              needsBackendSetup = true;
+              lastErrorMessage =
+                'Batas kirim email pendaftaran publik Supabase tercapai (email rate limit exceeded). Jalankan Script SQL Setup (1 kali di Supabase SQL Editor) atau deploy Edge Function "manage-member-account" agar pembuatan akun langsung aktif tanpa batas email.';
+              return {
+                success: false,
+                createdCount,
+                failedCount,
+                needsBackendSetup: true,
+                message: `${createdCount} akun berhasil dibuat, ${failedCount} gagal. ${lastErrorMessage}`,
+              };
+            }
+            failedCount += 1;
+            lastErrorMessage = singleRes.message;
+            needsBackendSetup = true;
+          }
+        }
+        continue;
+      }
+      failedCount += chunk.length;
+      lastErrorMessage = error.message;
+      continue;
+    }
+
+    const createdArr = Array.isArray(data?.created) ? data.created : [];
+    const failedArr = Array.isArray(data?.failed) ? data.failed : [];
+    createdCount += createdArr.length;
+    failedCount += failedArr.length;
+    if (failedArr.length > 0 && !lastErrorMessage) {
+      lastErrorMessage = failedArr[0]?.message || data?.message || '';
+    }
+  }
+
+  return {
+    success: createdCount > 0 && failedCount === 0,
+    createdCount,
+    failedCount,
+    needsBackendSetup,
+    message:
+      failedCount === 0
+        ? `${createdCount} akun login anggota berhasil dibuat dan masuk ke Manajemen Role Pengguna.${confirmWarning}`
+        : `${createdCount} akun berhasil dibuat, ${failedCount} gagal.${lastErrorMessage ? ` (${lastErrorMessage})` : ''}${confirmWarning}`,
+  };
+}
+
+/**
+ * Menghapus akun login Auth & profil `profiles` milik anggota saat data keanggotaan dihapus permanen.
+ */
+export async function deleteMemberLoginAccount(
+  memberId: string,
+  currentUser?: AuthUser | null
+): Promise<{ success: boolean; deletedProfileCount: number; warning?: string }> {
+  const cleanMemberId = memberId?.trim().toUpperCase();
+  if (!cleanMemberId || !isSuperAdmin(currentUser)) {
+    return { success: false, deletedProfileCount: 0 };
+  }
+
+  try {
+    const { data, error } = await supabase.functions.invoke('manage-member-account', {
+      body: {
+        action: 'delete',
+        memberId: cleanMemberId,
+      },
+    });
+
+    if (!error && data?.success) {
+      return {
+        success: true,
+        deletedProfileCount: Number(data.deletedCount) || 0,
+      };
+    }
+
+    if (error && !isEdgeFunctionUnavailableError(error)) {
+      return {
+        success: false,
+        deletedProfileCount: 0,
+        warning: error.message,
+      };
+    }
+
+    if (data && data.success === false) {
+      return {
+        success: false,
+        deletedProfileCount: 0,
+        warning: data.message,
+      };
+    }
+  } catch {
+    // Lanjut ke fallback RPC atau pembersihan tabel profiles
+  }
+
+  // Fallback 1: PostgreSQL RPC admin_manage_member_account (menghapus Auth + profiles penuh)
+  try {
+    const rpcDelRes = await callManageMemberAccountRpc({
+      action: 'delete',
+      memberId: cleanMemberId,
+    });
+    if (!rpcDelRes.rpcMissing) {
+      return {
+        success: rpcDelRes.success,
+        deletedProfileCount: rpcDelRes.deletedCount || 0,
+        warning: rpcDelRes.success ? undefined : rpcDelRes.message,
+      };
+    }
+  } catch {
+    // Lanjut ke fallback pembersihan tabel profiles langsung
+  }
+
+  // Fallback 2 jika Edge Function & SQL RPC belum terpasang:
+  // hapus baris di tabel profiles agar hilang dari Manajemen Role Pengguna & lepas FK ke members
+  const { data: deletedRows, error: profDelErr } = await supabase
+    .from('profiles')
+    .delete()
+    .ilike('member_id', cleanMemberId)
+    .select('id');
+
+  if (profDelErr) {
+    await supabase
+      .from('profiles')
+      .update({ member_id: null, is_active: false })
+      .ilike('member_id', cleanMemberId);
+    return {
+      success: true,
+      deletedProfileCount: 0,
+      warning:
+        'Profil login tidak dapat dihapus langsung dari browser karena RLS; jalankan Script SQL Setup atau deploy Edge Function "manage-member-account" agar akun Auth & profil ikut terhapus penuh.',
+    };
+  }
+
+  const count = (deletedRows || []).length;
+  return {
+    success: true,
+    deletedProfileCount: count,
+    warning:
+      count > 0
+        ? 'Baris profil dihapus, namun penghapusan akun Auth penuh memerlukan Script SQL Setup atau Edge Function "manage-member-account".'
+        : undefined,
+  };
 }
 
 /**

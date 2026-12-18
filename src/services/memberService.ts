@@ -3,6 +3,7 @@ import { Member, MemberStatus, AuthUser } from '../types';
 import { sanitizeUuid, calculateLoanRemaining } from '../utils/storage';
 import { isSuperAdmin } from '../utils/permissions';
 import { formatRupiah } from '../utils/formatters';
+import { deleteMemberLoginAccount } from '../utils/auth';
 
 /**
  * Memetakan baris dari tabel `members` Supabase (snake_case)
@@ -662,10 +663,17 @@ export async function createMemberInSupabase(
  * (simpanan, pinjaman, jadwal angsuran, pembayaran angsuran, mutasi kas terkait, dan tautan profil).
  * Khusus Super Admin.
  */
+export interface DeleteMemberResult {
+  success: boolean;
+  message: string;
+  error?: string;
+  accountWarning?: string;
+}
+
 export async function deleteMemberFromSupabase(
   memberId: string,
   currentUser?: AuthUser | null
-): Promise<{ success: boolean; message: string; error?: string }> {
+): Promise<DeleteMemberResult> {
   if (!isSuperAdmin(currentUser)) {
     return {
       success: false,
@@ -866,14 +874,16 @@ export async function deleteMemberFromSupabase(
       };
     }
 
-    // 6. Lepas tautan profil login jika anggota sempat dibuatkan akun di tabel profiles
+    // 6. Hapus akun login Supabase Auth & baris profil di tabel profiles agar hilang dari Manajemen Role Pengguna
+    let accountDeleted = false;
+    let accountWarning: string | undefined;
     try {
-      await supabase
-        .from('profiles')
-        .update({ member_id: null, is_active: false })
-        .eq('member_id', cleanMemberId);
-    } catch (profErr) {
-      console.warn('Peringatan: gagal melepaskan tautan profil anggota:', profErr);
+      const accountDelRes = await deleteMemberLoginAccount(cleanMemberId, currentUser);
+      accountDeleted = accountDelRes.deletedProfileCount > 0;
+      accountWarning = accountDelRes.warning;
+    } catch (profErr: any) {
+      console.warn('Peringatan: gagal menghapus akun login anggota:', profErr);
+      accountWarning = profErr?.message;
     }
 
     // 7. Bersihkan jejak audit_logs milik anggota ini (best-effort jika policy mengizinkan)
@@ -915,7 +925,8 @@ export async function deleteMemberFromSupabase(
 
     return {
       success: true,
-      message: `Anggota ${existingMember.name} (${cleanMemberId}) beserta seluruh riwayat simpanan, pinjaman, angsuran, dan mutasi kas terkait telah dihapus permanen.`,
+      message: `Anggota ${existingMember.name} (${cleanMemberId}) beserta seluruh riwayat simpanan, pinjaman, angsuran, mutasi kas${accountDeleted ? ', serta akun login & profil pengguna' : ''} telah dihapus permanen.${accountWarning ? ` Catatan: ${accountWarning}` : ''}`,
+      accountWarning,
     };
   } catch (err: any) {
     console.error('Terjadi pengecualian saat menghapus anggota:', err);

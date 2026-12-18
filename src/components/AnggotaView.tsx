@@ -22,6 +22,10 @@ import {
   ArrowDown,
   ShieldAlert,
   Wallet,
+  KeyRound,
+  RefreshCw,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { Member, SavingsTransaction, Loan, MemberStatus, UserRole, UNIT_KERJA_OPTIONS, AuthUser } from '../types';
 import { formatRupiah, formatDateIndo } from '../utils/formatters';
@@ -36,11 +40,31 @@ import { isAdminSp, isSuperAdmin, usesPersonalMemberScope } from '../utils/permi
 import { ProcessMemberExitInput, ProcessMemberExitResult } from '../services/memberService';
 import { ReceiptData } from './ReceiptModal';
 
+export interface AddMemberAccountOptions {
+  autoCreateAccount?: boolean;
+  initialPassword?: string;
+  mustChangePassword?: boolean;
+}
+
+export interface AddMemberResult {
+  success: boolean;
+  message: string;
+  memberId?: string;
+  accountCreated?: boolean;
+  accountMessage?: string;
+  loginId?: string;
+  tempPassword?: string;
+}
+
 interface AnggotaViewProps {
   members: Member[];
   savings: SavingsTransaction[];
   loans: Loan[];
-  onAddMember: (newMember: Omit<Member, 'id'>, initialPokok: number) => void;
+  onAddMember: (
+    newMember: Omit<Member, 'id'>,
+    initialPokok: number,
+    accountOptions?: AddMemberAccountOptions
+  ) => Promise<AddMemberResult | void> | void;
   onEditMember: (updatedMember: Member) => void;
   onProcessMemberExit?: (input: ProcessMemberExitInput) => Promise<ProcessMemberExitResult>;
   onDeleteMember?: (memberId: string) => Promise<{ success: boolean; message: string } | void> | void;
@@ -93,6 +117,15 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
   const [detailTab, setDetailTab] = useState<'ringkasan' | 'simpanan' | 'pinjaman' | 'kartu'>('ringkasan');
   const [adminSpMode, setAdminSpMode] = useState<'profil_saya' | 'direktori'>('profil_saya');
 
+  const generateDefaultMemberPassword = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    let randomPart = '';
+    for (let i = 0; i < 6; i++) {
+      randomPart += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return `BJS-${randomPart}`;
+  };
+
   // Auto-generate next registration ID
   const nextRegisterId = getNextMemberId(members);
 
@@ -105,6 +138,16 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
     joinDate: new Date().toISOString().split('T')[0],
     initialPokok: 200000,
   });
+  const [autoCreateAccount, setAutoCreateAccount] = useState(true);
+  const [initialPassword, setInitialPassword] = useState(() => generateDefaultMemberPassword());
+  const [mustChangePassword, setMustChangePassword] = useState(true);
+  const [isSubmittingAdd, setIsSubmittingAdd] = useState(false);
+  const [addSubmitError, setAddSubmitError] = useState<string | null>(null);
+  const [createdCredentials, setCreatedCredentials] = useState<{
+    loginId: string;
+    tempPassword: string;
+  } | null>(null);
+  const [copiedCredential, setCopiedCredential] = useState(false);
 
   // Unique Join Years list for filter
   const availableYears = ['2023', '2024', '2025', '-'];
@@ -190,36 +233,92 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
     });
   }, [filteredMembers, sortField, sortOrder, savings, loans]);
 
-  const handleSubmitAdd = (e: React.FormEvent) => {
+  const openAddMemberModal = () => {
+    setAddSubmitError(null);
+    setInitialPassword(generateDefaultMemberPassword());
+    setAutoCreateAccount(true);
+    setMustChangePassword(true);
+    setIsAddModalOpen(true);
+  };
+
+  const handleSubmitAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.name.trim()) return;
+    if (isSubmittingAdd) return;
+    if (!formData.name.trim()) {
+      setAddSubmitError('Nama lengkap anggota wajib diisi.');
+      return;
+    }
+    const cleanPass = initialPassword.trim();
+    if (autoCreateAccount && cleanPass.length < 6) {
+      setAddSubmitError('Kata sandi awal akun login minimal 6 karakter.');
+      return;
+    }
 
-    onAddMember(
-      {
-        name: formData.name.toUpperCase().trim(),
-        nik: '',
-        phone: '',
-        address: formData.address || '-',
-        job: formData.job || 'Dinas',
-        joinDate: formData.joinDate,
-        joinYear: new Date(formData.joinDate).getFullYear(),
-        calculatedMonths: 0,
-        initialTotalSavings: formData.initialPokok,
-        status: 'aktif',
-        notes: formData.notes,
-      },
-      formData.initialPokok
-    );
+    setIsSubmittingAdd(true);
+    setAddSubmitError(null);
+    setCreatedCredentials(null);
+    setCopiedCredential(false);
 
-    setIsAddModalOpen(false);
-    setFormData({
-      name: '',
-      address: '',
-      job: 'Dinas',
-      notes: '',
-      joinDate: new Date().toISOString().split('T')[0],
-      initialPokok: 200000,
-    });
+    try {
+      const result = await onAddMember(
+        {
+          name: formData.name.toUpperCase().trim(),
+          nik: '',
+          phone: '',
+          address: formData.address || '-',
+          job: formData.job || 'Dinas',
+          joinDate: formData.joinDate,
+          joinYear: new Date(formData.joinDate).getFullYear(),
+          calculatedMonths: 0,
+          initialTotalSavings: formData.initialPokok,
+          status: 'aktif',
+          notes: formData.notes,
+        },
+        formData.initialPokok,
+        {
+          autoCreateAccount,
+          initialPassword: cleanPass,
+          mustChangePassword,
+        }
+      );
+
+      if (result && result.success === false) {
+        setAddSubmitError(result.message || 'Gagal mendaftarkan anggota baru.');
+        return;
+      }
+
+      if (result?.loginId && result?.tempPassword) {
+        setCreatedCredentials({
+          loginId: result.loginId,
+          tempPassword: result.tempPassword,
+        });
+      }
+
+      if (result?.message) {
+        setMemberFeedback({
+          type: autoCreateAccount && result.accountCreated === false ? 'error' : 'success',
+          message: result.message,
+        });
+      } else {
+        setMemberFeedback({
+          type: 'success',
+          message: 'Anggota baru berhasil didaftarkan.',
+        });
+      }
+
+      setIsAddModalOpen(false);
+      setFormData({
+        name: '',
+        address: '',
+        job: 'Dinas',
+        notes: '',
+        joinDate: new Date().toISOString().split('T')[0],
+        initialPokok: 200000,
+      });
+      setInitialPassword(generateDefaultMemberPassword());
+    } finally {
+      setIsSubmittingAdd(false);
+    }
   };
 
   const isTransitioningToKeluar = Boolean(
@@ -774,7 +873,7 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
 
           {canEditMembers ? (
             <button
-              onClick={() => setIsAddModalOpen(true)}
+              onClick={openAddMemberModal}
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-red-700 to-rose-900 hover:from-red-600 hover:to-rose-800 text-white font-bold text-xs shadow-md transition-all cursor-pointer border border-red-500/40 shrink-0"
             >
               <UserPlus className="w-4 h-4" />
@@ -839,27 +938,62 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
 
       {memberFeedback && (
         <div
-          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 shadow-2xs ${
+          className={`p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-3 shadow-2xs ${
             memberFeedback.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
               : 'bg-rose-50 border-rose-200 text-rose-900'
           }`}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-1 min-w-[240px]">
             {memberFeedback.type === 'success' ? (
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             ) : (
               <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
             )}
-            <span className="font-medium">{memberFeedback.message}</span>
+            <span className="font-medium leading-relaxed">{memberFeedback.message}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setMemberFeedback(null)}
-            className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {createdCredentials && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      `Login ID: ${createdCredentials.loginId} | Sandi Sementara: ${createdCredentials.tempPassword}`
+                    );
+                    setCopiedCredential(true);
+                    setTimeout(() => setCopiedCredential(false), 2000);
+                  } catch {
+                    // Abaikan jika clipboard diblokir browser
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 font-bold hover:bg-emerald-100 transition cursor-pointer"
+              >
+                {copiedCredential ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Tersalin</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Salin Akun</span>
+                  </>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setMemberFeedback(null);
+                setCreatedCredentials(null);
+              }}
+              className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+              aria-label="Tutup notifikasi"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1655,19 +1789,92 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
                 </p>
               </div>
 
+              {/* Akun Login Otomatis (Manajemen Role Pengguna) */}
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoCreateAccount}
+                    onChange={(e) => setAutoCreateAccount(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-blue-900 focus:ring-blue-900"
+                  />
+                  <div>
+                    <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-blue-900" />
+                      Otomatis Buat Akun Login Anggota
+                    </span>
+                    <span className="text-[11px] text-slate-600 block mt-0.5 leading-snug">
+                      Anggota langsung terdaftar di <strong>Manajemen Role Pengguna</strong> dan bisa login memakai ID{' '}
+                      <strong className="font-mono text-blue-900">{nextRegisterId}</strong>.
+                    </span>
+                  </div>
+                </label>
+
+                {autoCreateAccount && (
+                  <div className="pt-2 border-t border-slate-200 space-y-2.5">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-bold text-slate-700">
+                          Kata Sandi Sementara (Min. 6 Karakter)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setInitialPassword(generateDefaultMemberPassword())}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-800 hover:underline cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          Buat Acak
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        required={autoCreateAccount}
+                        minLength={6}
+                        value={initialPassword}
+                        onChange={(e) => setInitialPassword(e.target.value)}
+                        placeholder="Contoh: BJS-94K2M7"
+                        className="w-full px-3 py-2 text-xs font-mono font-bold text-slate-900 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                      />
+                    </div>
+
+                    <label className="flex items-center gap-2 text-[11px] text-slate-700 font-medium cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={mustChangePassword}
+                        onChange={(e) => setMustChangePassword(e.target.checked)}
+                        className="rounded border-slate-300 text-blue-900 focus:ring-blue-900"
+                      />
+                      <span>Wajibkan anggota mengganti sandi saat login pertama kali</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {addSubmitError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 font-semibold leading-relaxed">
+                  {addSubmitError}
+                </div>
+              )}
+
               <div className="pt-2 flex justify-end gap-2.5">
                 <button
                   type="button"
+                  disabled={isSubmittingAdd}
                   onClick={() => setIsAddModalOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition cursor-pointer disabled:opacity-50"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 text-xs font-black text-white bg-gradient-to-r from-blue-900 to-red-900 hover:from-blue-950 hover:to-red-950 rounded-xl shadow-md transition cursor-pointer border border-blue-700"
+                  disabled={isSubmittingAdd}
+                  className="px-5 py-2 text-xs font-black text-white bg-gradient-to-r from-blue-900 to-red-900 hover:from-blue-950 hover:to-red-950 rounded-xl shadow-md transition cursor-pointer border border-blue-700 disabled:opacity-60"
                 >
-                  Simpan Anggota Baru
+                  {isSubmittingAdd
+                    ? autoCreateAccount
+                      ? 'Menyimpan & Membuat Akun...'
+                      : 'Menyimpan...'
+                    : 'Simpan Anggota Baru'}
                 </button>
               </div>
             </form>
@@ -1943,7 +2150,7 @@ export const AnggotaView: React.FC<AnggotaViewProps> = ({
               </div>
 
               <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 leading-relaxed font-medium">
-                ⚠️ <strong>Peringatan Sistem:</strong> Menghapus anggota ini akan menghapus permanen data anggota beserta seluruh catatan simpanan, pinjaman, jadwal/pembayaran angsuran, dan mutasi kas terkait seolah-olah tidak jadi masuk koperasi.
+                ⚠️ <strong>Peringatan Sistem:</strong> Menghapus anggota ini akan menghapus permanen data keanggotaan beserta seluruh catatan simpanan, pinjaman, jadwal/pembayaran angsuran, mutasi kas terkait, <strong>serta akun login &amp; profil pengguna</strong> seolah-olah tidak jadi masuk koperasi.
               </div>
 
               {deleteError && (
