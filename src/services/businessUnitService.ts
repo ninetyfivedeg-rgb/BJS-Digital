@@ -283,7 +283,7 @@ export async function createBusinessUnitTransaction(
       input.type === 'penjualan' || input.type === 'pendapatan'
         ? 'Penjualan/Pendapatan Omset'
         : input.type === 'hpp_beli_barang' || input.type === 'hpp'
-        ? 'Pembelian Stok/HPP'
+        ? 'HPP'
         : 'Beban Operasional Unit';
 
     try {

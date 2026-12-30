@@ -795,10 +795,10 @@ export const SimulasiView: React.FC<SimulasiViewProps> = ({
               </p>
             </div>
 
-            {/* 3. Alokasi Hak Anggota (40%) */}
+            {/* 3. Alokasi Hak Anggota (48,0%) */}
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
               <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-emerald-800">
-                <span>Hak Anggota (40%)</span>
+                <span>Hak Anggota (48,0%)</span>
                 <span className="p-1 rounded-lg bg-emerald-50 text-emerald-700">
                   <Users className="w-4 h-4" />
                 </span>
@@ -807,14 +807,14 @@ export const SimulasiView: React.FC<SimulasiViewProps> = ({
                 {formatRupiah(shuSimResult.alokasiShuAnggotaTotal)}
               </div>
               <p className="mt-1 text-xs text-slate-500">
-                Untuk {members.length} anggota koperasi
+                Untuk {members.filter((m) => m.status !== 'keluar').length} anggota berhak
               </p>
             </div>
 
-            {/* 4. Cadangan Modal (30%) */}
+            {/* 4. Cadangan Modal (30,5%) */}
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
               <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-indigo-900">
-                <span>Cadangan Modal (30%)</span>
+                <span>Cadangan Modal (30,5%)</span>
                 <span className="p-1 rounded-lg bg-indigo-50 text-indigo-700">
                   <TrendingUp className="w-4 h-4" />
                 </span>
@@ -937,56 +937,56 @@ export const SimulasiView: React.FC<SimulasiViewProps> = ({
                           Hak Anggota
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 text-center font-mono">40%</td>
+                      <td className="py-2.5 px-3 text-center font-mono">48,0%</td>
                       <td className="py-2.5 px-3 text-right font-mono font-black text-emerald-800">
                         {formatRupiah(shuSimResult.alokasiShuAnggotaTotal)}
                       </td>
                     </tr>
                     <tr className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-3 font-medium text-slate-800">Cadangan Modal Koperasi</td>
-                      <td className="py-2.5 px-3 text-center font-mono">30%</td>
+                      <td className="py-2.5 px-3 text-center font-mono">30,5%</td>
                       <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900">
                         {formatRupiah(shuSimResult.cadanganModal)}
                       </td>
                     </tr>
                     <tr className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-3 font-medium text-slate-800">Dana Pengurus</td>
-                      <td className="py-2.5 px-3 text-center font-mono">10%</td>
+                      <td className="py-2.5 px-3 text-center font-mono">11,0%</td>
                       <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900">
                         {formatRupiah(shuSimResult.danaPengurus)}
                       </td>
                     </tr>
                     <tr className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-3 font-medium text-slate-800">Dana Pengawas</td>
-                      <td className="py-2.5 px-3 text-center font-mono">5%</td>
+                      <td className="py-2.5 px-3 text-center font-mono">4,0%</td>
                       <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900">
                         {formatRupiah(shuSimResult.danaPengawas)}
                       </td>
                     </tr>
                     <tr className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-3 font-medium text-slate-800">Dana Sosial</td>
-                      <td className="py-2.5 px-3 text-center font-mono">5%</td>
+                      <td className="py-2.5 px-3 text-center font-mono">3,0%</td>
                       <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900">
                         {formatRupiah(shuSimResult.danaSosial)}
                       </td>
                     </tr>
                     <tr className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-3 font-medium text-slate-800">Dana Pendidikan</td>
-                      <td className="py-2.5 px-3 text-center font-mono">5%</td>
+                      <td className="py-2.5 px-3 text-center font-mono">2,5%</td>
                       <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900">
                         {formatRupiah(shuSimResult.danaPendidikan)}
                       </td>
                     </tr>
                     <tr className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-3 font-medium text-slate-800">Dana Pembangunan Daerah Kerja</td>
-                      <td className="py-2.5 px-3 text-center font-mono">5%</td>
+                      <td className="py-2.5 px-3 text-center font-mono">1,0%</td>
                       <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900">
                         {formatRupiah(shuSimResult.danaPembangunanKerja)}
                       </td>
                     </tr>
                     <tr className="bg-slate-100/80 font-bold border-t-2 border-slate-300">
                       <td className="py-3 px-3 uppercase text-slate-900">TOTAL PERSENTASE ALOKASI</td>
-                      <td className="py-3 px-3 text-center font-mono text-slate-900">100%</td>
+                      <td className="py-3 px-3 text-center font-mono text-slate-900">100,0%</td>
                       <td className="py-3 px-3 text-right font-mono text-emerald-800 text-sm">
                         {formatRupiah(shuSimResult.totalAlokasi)}
                       </td>
@@ -996,7 +996,7 @@ export const SimulasiView: React.FC<SimulasiViewProps> = ({
               </div>
             </div>
 
-            {/* Column 2: Rincian Porsi Hak Anggota (40%) */}
+            {/* Column 2: Rincian Porsi Hak Anggota (48,0%) */}
             <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <div>
@@ -1026,7 +1026,7 @@ export const SimulasiView: React.FC<SimulasiViewProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Porsi 90% dari hak anggota (setara 36% dari total SHU) dibagikan rata/proporsional ke seluruh anggota aktif & pasif ({formatRupiah(Math.round(shuSimResult.poolJasaUsaha90 / Math.max(1, members.filter((m) => m.status === 'aktif' || m.status === 'pasif').length)))} / orang).
+                    Porsi 90% dari hak anggota (setara 43,2% dari total SHU) dibagikan rata/proporsional ke seluruh anggota aktif &amp; pasif ({formatRupiah(Math.round(shuSimResult.poolJasaUsaha90 / Math.max(1, members.filter((m) => m.status === 'aktif' || m.status === 'pasif').length)))} / orang).
                   </p>
                 </div>
 
@@ -1042,7 +1042,7 @@ export const SimulasiView: React.FC<SimulasiViewProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Porsi 5% dari hak anggota (setara 2% dari total SHU) dibagikan proporsional berdasarkan saldo Simpanan Pokok + Simpanan Wajib riil masing-masing anggota.
+                    Porsi 5% dari hak anggota (setara 2,4% dari total SHU) dibagikan proporsional berdasarkan saldo Simpanan Pokok + Simpanan Wajib riil masing-masing anggota.
                   </p>
                 </div>
 
@@ -1058,7 +1058,7 @@ export const SimulasiView: React.FC<SimulasiViewProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Porsi 5% dari hak anggota (setara 2% dari total SHU) dibagikan proporsional berdasarkan akumulasi bunga pinjaman riil yang telah dibayarkan anggota.
+                    Porsi 5% dari hak anggota (setara 2,4% dari total SHU) dibagikan proporsional berdasarkan akumulasi bunga pinjaman riil yang telah dibayarkan anggota.
                   </p>
                   {repayments.length === 0 && (
                     <div className="mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-200 text-[10px] text-amber-900 flex items-start gap-1.5">

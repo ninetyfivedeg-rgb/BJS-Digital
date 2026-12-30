@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { AuthUser, BusinessUnitId, Member, UserProfileRecord, UserRole } from '../types';
-import { supabase, cleanSupabaseUrl, supabasePublishableKey } from '../lib/supabase';
+import { supabase, cleanSupabaseUrl, supabasePublishableKey, isSupabaseConfigured } from '../lib/supabase';
 import { isSuperAdmin, normalizeRole, ROLE_TO_MANAGED_UNIT } from './permissions';
 import { sanitizeUuid } from './storage';
 
@@ -121,6 +121,13 @@ export async function authenticateUser(
       error: 'Silakan masukkan kata sandi.',
     };
   }
+  if (!isSupabaseConfigured) {
+    return {
+      success: false,
+      error:
+        'Konfigurasi server autentikasi (VITE_SUPABASE_URL & VITE_SUPABASE_PUBLISHABLE_KEY) belum terbaca. Pastikan sudah diatur di pengaturan aplikasi lalu muat ulang.',
+    };
+  }
 
   const emailCandidates = getLoginEmailCandidates(cleanUser);
 
@@ -178,7 +185,8 @@ export async function authenticateUser(
       ) {
         return {
           success: false,
-          error: 'Gagal terhubung ke server autentikasi. Pastikan koneksi internet stabil.',
+          error:
+            'Gagal terhubung ke server autentikasi. Pastikan koneksi internet stabil dan project Supabase Anda dalam keadaan aktif (tidak paused).',
         };
       }
 

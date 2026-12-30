@@ -21,6 +21,9 @@ import {
   Lock,
   AlertCircle,
   Loader2,
+  Package,
+  Wallet,
+  Pencil,
 } from 'lucide-react';
 import {
   BusinessUnitId,
@@ -169,6 +172,99 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  // Per-unit Kas Awal (bisa dari tahun lalu) & Stok Tersedia (belum terjual)
+  const KAS_STOK_STORAGE_KEY = 'bjs_unit_kas_stok_v1';
+  type UnitKasStokEntry = {
+    kasAwalTahunLalu: number;
+    stokTersedia: number;
+    stokCatatan: string;
+    updatedAt?: string;
+  };
+  type UnitKasStokMap = Record<BusinessUnitId, UnitKasStokEntry>;
+
+  const DEFAULT_KAS_STOK_MAP: UnitKasStokMap = {
+    apar: { kasAwalTahunLalu: 0, stokTersedia: 0, stokCatatan: '' },
+    alat_kebakaran: { kasAwalTahunLalu: 0, stokTersedia: 0, stokCatatan: '' },
+    sembako: { kasAwalTahunLalu: 0, stokTersedia: 0, stokCatatan: '' },
+    atribut: { kasAwalTahunLalu: 0, stokTersedia: 0, stokCatatan: '' },
+  };
+
+  const [kasStokMap, setKasStokMap] = useState<UnitKasStokMap>(() => {
+    try {
+      const raw = localStorage.getItem(KAS_STOK_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<UnitKasStokMap>;
+        return {
+          apar: { ...DEFAULT_KAS_STOK_MAP.apar, ...(parsed.apar || {}) },
+          alat_kebakaran: { ...DEFAULT_KAS_STOK_MAP.alat_kebakaran, ...(parsed.alat_kebakaran || {}) },
+          sembako: { ...DEFAULT_KAS_STOK_MAP.sembako, ...(parsed.sembako || {}) },
+          atribut: { ...DEFAULT_KAS_STOK_MAP.atribut, ...(parsed.atribut || {}) },
+        };
+      }
+    } catch {
+      // ignore invalid localStorage
+    }
+    return DEFAULT_KAS_STOK_MAP;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(KAS_STOK_STORAGE_KEY, JSON.stringify(kasStokMap));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [kasStokMap]);
+
+  const [kasStokModalUnit, setKasStokModalUnit] = useState<BusinessUnitId | null>(null);
+  const [kasStokForm, setKasStokForm] = useState<{
+    kasAwalTahunLalu: number | '';
+    stokTersedia: number | '';
+    stokCatatan: string;
+  }>({
+    kasAwalTahunLalu: 0,
+    stokTersedia: 0,
+    stokCatatan: '',
+  });
+
+  const getUnitKasStok = (uId: BusinessUnitId, netProfit: number) => {
+    const entry = kasStokMap[uId] || { kasAwalTahunLalu: 0, stokTersedia: 0, stokCatatan: '' };
+    const kasAwalTahunLalu = Number(entry.kasAwalTahunLalu) || 0;
+    const stokTersedia = Math.max(0, Number(entry.stokTersedia) || 0);
+    const kasUnit = kasAwalTahunLalu + (Number(netProfit) || 0);
+    return {
+      kasAwalTahunLalu,
+      stokTersedia,
+      stokCatatan: entry.stokCatatan || '',
+      kasUnit,
+    };
+  };
+
+  const openKasStokModal = (uId: BusinessUnitId) => {
+    if (!canManageBusinessUnit(effectiveUser, uId)) return;
+    const entry = kasStokMap[uId] || { kasAwalTahunLalu: 0, stokTersedia: 0, stokCatatan: '' };
+    setKasStokForm({
+      kasAwalTahunLalu: entry.kasAwalTahunLalu,
+      stokTersedia: entry.stokTersedia,
+      stokCatatan: entry.stokCatatan || '',
+    });
+    setKasStokModalUnit(uId);
+  };
+
+  const handleSaveKasStok = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!kasStokModalUnit) return;
+    setKasStokMap((prev) => ({
+      ...prev,
+      [kasStokModalUnit]: {
+        kasAwalTahunLalu: Number(kasStokForm.kasAwalTahunLalu) || 0,
+        stokTersedia: Math.max(0, Number(kasStokForm.stokTersedia) || 0),
+        stokCatatan: kasStokForm.stokCatatan.trim(),
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+    setKasStokModalUnit(null);
+  };
+
   // Sync internal tab state if controlled from outside (Sidebar), and lock to managed unit for unit managers
   useEffect(() => {
     if (isRestrictedUnitManager && managedUnit) {
@@ -301,6 +397,15 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
     const totalGross = totalPendapatan - totalHPP;
     const totalOps = unitReports.reduce((acc, curr) => acc + curr.totalOperasional, 0);
     const totalNet = totalGross - totalOps;
+    const totalStokAll = (Object.keys(unitConfigs) as BusinessUnitId[]).reduce(
+      (acc, uId) => acc + Math.max(0, Number(kasStokMap[uId]?.stokTersedia) || 0),
+      0
+    );
+    const totalKasAwalAll = (Object.keys(unitConfigs) as BusinessUnitId[]).reduce(
+      (acc, uId) => acc + (Number(kasStokMap[uId]?.kasAwalTahunLalu) || 0),
+      0
+    );
+    const totalKasAll = totalKasAwalAll + totalNet;
 
     const reportHtml = `
       <div class="header-kop">
@@ -318,43 +423,51 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
 
       <div class="content-box">
         <h3 style="margin-top: 0; font-size: 13px; font-weight: bold; border-bottom: 2px solid #0f172a; padding-bottom: 4px;">
-          I. REKAPITULASI LABA RUGI PER UNIT USAHA & PENGELOLA RESMI
+          I. REKAPITULASI LABA RUGI, STOK TERSEDIA & KAS PER UNIT USAHA
         </h3>
 
-        <table style="width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 11px;">
+        <table style="width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 10px;">
           <thead>
             <tr style="background: #f1f5f9; text-align: left;">
-              <th style="padding: 6px 8px; border: 1px solid #cbd5e1;">Unit Usaha</th>
-              <th style="padding: 6px 8px; border: 1px solid #cbd5e1;">Pengelola Unit</th>
-              <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right;">Pendapatan/Omset</th>
-              <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right;">HPP (Beli Stok)</th>
-              <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right;">Laba Kotor</th>
-              <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right;">Beban Ops</th>
-              <th style="padding: 6px 8px; border: 1px solid #cbd5e1; text-align: right;">Laba Bersih</th>
+              <th style="padding: 6px 6px; border: 1px solid #cbd5e1;">Unit Usaha</th>
+              <th style="padding: 6px 6px; border: 1px solid #cbd5e1;">Pengelola Unit</th>
+              <th style="padding: 6px 6px; border: 1px solid #cbd5e1; text-align: right;">Pendapatan/Omset</th>
+              <th style="padding: 6px 6px; border: 1px solid #cbd5e1; text-align: right;">HPP</th>
+              <th style="padding: 6px 6px; border: 1px solid #cbd5e1; text-align: right;">Laba Kotor</th>
+              <th style="padding: 6px 6px; border: 1px solid #cbd5e1; text-align: right;">Beban Ops</th>
+              <th style="padding: 6px 6px; border: 1px solid #cbd5e1; text-align: right;">Laba Bersih</th>
+              <th style="padding: 6px 6px; border: 1px solid #cbd5e1; text-align: right;">Stok Tersedia</th>
+              <th style="padding: 6px 6px; border: 1px solid #cbd5e1; text-align: right;">Kas Unit</th>
             </tr>
           </thead>
           <tbody>
             ${unitReports.map((r) => {
-              const cfg = unitConfigs[r.unitId as BusinessUnitId] || unitConfigs[r.key === 'apar_sales' ? 'alat_kebakaran' : r.key === 'apar_refill' ? 'apar' : 'sembako'];
+              const uId = (r.unitId || (r.key === 'apar_sales' ? 'alat_kebakaran' : r.key === 'apar_refill' ? 'apar' : 'sembako')) as BusinessUnitId;
+              const cfg = unitConfigs[uId];
+              const ks = getUnitKasStok(uId, r.netProfit);
               return `
                 <tr>
-                  <td style="padding: 6px 8px; border: 1px solid #e2e8f0; font-weight: bold;">${r.unitName || cfg?.name}</td>
-                  <td style="padding: 6px 8px; border: 1px solid #e2e8f0; font-size: 10px; color: #1e3a8a; font-weight: 600;">${cfg?.pengelolaName || '-'}</td>
-                  <td style="padding: 6px 8px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace;">${formatRupiah(r.totalRevenue)}</td>
-                  <td style="padding: 6px 8px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace;">${formatRupiah(r.totalHPP)}</td>
-                  <td style="padding: 6px 8px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace;">${formatRupiah(r.grossProfit ?? (r.totalRevenue - r.totalHPP))}</td>
-                  <td style="padding: 6px 8px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace;">${formatRupiah(r.totalOperasional)}</td>
-                  <td style="padding: 6px 8px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: bold; color: #047857;">${formatRupiah(r.netProfit)}</td>
+                  <td style="padding: 6px 6px; border: 1px solid #e2e8f0; font-weight: bold;">${r.unitName || cfg?.name}</td>
+                  <td style="padding: 6px 6px; border: 1px solid #e2e8f0; font-size: 9px; color: #1e3a8a; font-weight: 600;">${cfg?.pengelolaName || '-'}</td>
+                  <td style="padding: 6px 6px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace;">${formatRupiah(r.totalRevenue)}</td>
+                  <td style="padding: 6px 6px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace;">${formatRupiah(r.totalHPP)}</td>
+                  <td style="padding: 6px 6px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace;">${formatRupiah(r.grossProfit ?? (r.totalRevenue - r.totalHPP))}</td>
+                  <td style="padding: 6px 6px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace;">${formatRupiah(r.totalOperasional)}</td>
+                  <td style="padding: 6px 6px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: bold; color: #047857;">${formatRupiah(r.netProfit)}</td>
+                  <td style="padding: 6px 6px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace; color: #92400e;">${formatRupiah(ks.stokTersedia)}</td>
+                  <td style="padding: 6px 6px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: bold; color: #1e3a8a;">${formatRupiah(ks.kasUnit)}</td>
                 </tr>
               `;
             }).join('')}
             <tr style="background: #f8fafc; font-weight: bold;">
-              <td colspan="2" style="padding: 8px; border: 1px solid #cbd5e1;">TOTAL KONSOLIDASI SELURUH UNIT</td>
-              <td style="padding: 8px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace;">${formatRupiah(totalPendapatan)}</td>
-              <td style="padding: 8px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace;">${formatRupiah(totalHPP)}</td>
-              <td style="padding: 8px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace;">${formatRupiah(totalGross)}</td>
-              <td style="padding: 8px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace;">${formatRupiah(totalOps)}</td>
-              <td style="padding: 8px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #047857; font-size: 12px;">${formatRupiah(totalNet)}</td>
+              <td colspan="2" style="padding: 7px 6px; border: 1px solid #cbd5e1;">TOTAL KONSOLIDASI SELURUH UNIT</td>
+              <td style="padding: 7px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace;">${formatRupiah(totalPendapatan)}</td>
+              <td style="padding: 7px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace;">${formatRupiah(totalHPP)}</td>
+              <td style="padding: 7px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace;">${formatRupiah(totalGross)}</td>
+              <td style="padding: 7px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace;">${formatRupiah(totalOps)}</td>
+              <td style="padding: 7px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #047857;">${formatRupiah(totalNet)}</td>
+              <td style="padding: 7px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #92400e;">${formatRupiah(totalStokAll)}</td>
+              <td style="padding: 7px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #1e3a8a;">${formatRupiah(totalKasAll)}</td>
             </tr>
           </tbody>
         </table>
@@ -436,13 +549,13 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
           RINGKASAN KEUANGAN UNIT
         </h3>
 
-        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 10px 0; font-size: 11px;">
+        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; font-size: 11px;">
           <div style="border: 1px solid #cbd5e1; padding: 8px; border-radius: 6px; text-align: center;">
             <span style="color: #64748b; font-size: 10px;">Pendapatan / Omset:</span>
             <div style="font-weight: bold; font-family: monospace; font-size: 12px; margin-top: 4px;">${formatRupiah(report.totalRevenue)}</div>
           </div>
           <div style="border: 1px solid #cbd5e1; padding: 8px; border-radius: 6px; text-align: center;">
-            <span style="color: #64748b; font-size: 10px;">HPP / Modal Barang:</span>
+            <span style="color: #64748b; font-size: 10px;">HPP:</span>
             <div style="font-weight: bold; font-family: monospace; font-size: 12px; margin-top: 4px;">${formatRupiah(report.totalHPP)}</div>
           </div>
           <div style="border: 1px solid #cbd5e1; padding: 8px; border-radius: 6px; text-align: center;">
@@ -451,7 +564,15 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
           </div>
           <div style="border: 1px solid #cbd5e1; padding: 8px; border-radius: 6px; text-align: center; background: #ecfdf5;">
             <span style="color: #047857; font-size: 10px; font-weight: bold;">Laba Bersih Unit:</span>
-            <div style="font-weight: 900; font-family: monospace; font-size: 13px; margin-top: 4px; color: #047857;">${formatRupiah(report.netProfit)}</div>
+            <div style="font-weight: 900; font-family: monospace; font-size: 12px; margin-top: 4px; color: #047857;">${formatRupiah(report.netProfit)}</div>
+          </div>
+          <div style="border: 1px solid #fde68a; padding: 8px; border-radius: 6px; text-align: center; background: #fffbeb;">
+            <span style="color: #92400e; font-size: 10px; font-weight: bold;">Stok Tersedia (Belum Terjual):</span>
+            <div style="font-weight: 900; font-family: monospace; font-size: 12px; margin-top: 4px; color: #92400e;">${formatRupiah(getUnitKasStok(unitId, report.netProfit).stokTersedia)}</div>
+          </div>
+          <div style="border: 1px solid #bfdbfe; padding: 8px; border-radius: 6px; text-align: center; background: #eff6ff;">
+            <span style="color: #1e3a8a; font-size: 10px; font-weight: bold;">Kas Unit (Thn lalu: ${formatRupiah(getUnitKasStok(unitId, report.netProfit).kasAwalTahunLalu)}):</span>
+            <div style="font-weight: 900; font-family: monospace; font-size: 12px; margin-top: 4px; color: #1e3a8a;">${formatRupiah(getUnitKasStok(unitId, report.netProfit).kasUnit)}</div>
           </div>
         </div>
 
@@ -520,16 +641,21 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
     const totalOps = unitReports.reduce((acc, curr) => acc + curr.totalOperasional, 0);
     const totalNet = totalPendapatan - totalHPP - totalOps;
 
-    const totalKas = Math.max(0, totalNet);
-    const totalPersediaan = totalHPP > 0 ? Math.round(totalHPP * 0.25) : 0;
+    const totalKasAwalAll = (Object.keys(unitConfigs) as BusinessUnitId[]).reduce(
+      (acc, uId) => acc + (Number(kasStokMap[uId]?.kasAwalTahunLalu) || 0),
+      0
+    );
+    const totalKas = Math.max(0, totalKasAwalAll + totalNet);
+    const totalPersediaan = (Object.keys(unitConfigs) as BusinessUnitId[]).reduce(
+      (acc, uId) => acc + Math.max(0, Number(kasStokMap[uId]?.stokTersedia) || 0),
+      0
+    );
     const totalPiutang = 0;
     const totalAktiva = totalKas + totalPersediaan + totalPiutang;
 
-    const totalHutang = totalPersediaan > 0 ? totalPersediaan : 0;
-    const totalModalAwal = 0;
+    const totalHutang = 0;
     const totalLaba = totalNet;
-    const penyeimbang = totalAktiva - (totalHutang + totalModalAwal + totalLaba);
-    const adjustedModal = totalModalAwal + penyeimbang;
+    const adjustedModal = totalAktiva - (totalHutang + totalLaba);
     const totalPasiva = totalHutang + adjustedModal + totalLaba;
 
     const reportHtml = `
@@ -630,16 +756,15 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
       netProfit: 0,
     };
 
-    const modalAwal = 0;
-    const kasUnit = Math.max(0, modalAwal + (report.totalRevenue - report.totalHPP - report.totalOperasional));
-    const persediaanStok = report.totalHPP > 0 ? Math.round(report.totalHPP * 0.25) : 0;
+    const ks = getUnitKasStok(unitId, report.netProfit);
+    const kasUnit = Math.max(0, ks.kasUnit);
+    const persediaanStok = ks.stokTersedia;
     const piutangDagang = 0;
     const totalAktiva = kasUnit + persediaanStok + piutangDagang;
 
-    const hutangDagang = persediaanStok > 0 ? persediaanStok : 0;
+    const hutangDagang = 0;
     const labaBersih = report.netProfit;
-    const penyeimbang = totalAktiva - (hutangDagang + modalAwal + labaBersih);
-    const adjustedModal = modalAwal + penyeimbang;
+    const adjustedModal = totalAktiva - (hutangDagang + labaBersih);
     const totalPasiva = hutangDagang + adjustedModal + labaBersih;
 
     const reportHtml = `
@@ -919,6 +1044,18 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
                     <span>HPP:</span>
                     <span className="font-mono text-slate-600">{formatRupiah(report.totalHPP)}</span>
                   </div>
+                  <div className="flex justify-between">
+                    <span>Stok Tersedia:</span>
+                    <span className="font-mono text-amber-800 font-semibold">
+                      {formatRupiah(getUnitKasStok(uId, report.netProfit).stokTersedia)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Kas Unit:</span>
+                    <span className="font-mono text-blue-900 font-semibold">
+                      {formatRupiah(getUnitKasStok(uId, report.netProfit).kasUnit)}
+                    </span>
+                  </div>
                 </div>
               </div>
             );
@@ -953,30 +1090,43 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
                     </div>
                   </div>
 
-                  {/* DYNAMIC PENGELOLA BADGE */}
-                  <div className="p-3 bg-blue-50/80 border border-blue-200 rounded-xl flex items-center gap-2.5 shrink-0">
-                    <div className="w-9 h-9 rounded-lg bg-blue-900 text-white flex items-center justify-center font-bold text-xs shrink-0">
-                      <User className="w-5 h-5" />
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    {/* DYNAMIC PENGELOLA BADGE */}
+                    <div className="p-3 bg-blue-50/80 border border-blue-200 rounded-xl flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-lg bg-blue-900 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                        <User className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <span className="text-[10px] uppercase tracking-wider font-extrabold text-blue-800 block">
+                          Pengelola Unit Usaha
+                        </span>
+                        <span className="text-xs font-black text-blue-950 block">{cfg.pengelolaName}</span>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-[10px] uppercase tracking-wider font-extrabold text-blue-800 block">
-                        Pengelola Unit Usaha
-                      </span>
-                      <span className="text-xs font-black text-blue-950 block">{cfg.pengelolaName}</span>
-                    </div>
+
+                    {canManageCurrentTab && (
+                      <button
+                        type="button"
+                        onClick={() => openKasStokModal(activeUnitTab)}
+                        className="px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Atur Kas &amp; Stok</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {/* 4 Financial Metric Cards */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                {/* 6 Financial Metric Cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
-                    <span className="text-slate-500 block text-[11px]">Total Pendapatan (Omset)</span>
+                    <span className="text-slate-500 block text-[11px]">Pendapatan (Omset)</span>
                     <span className="font-mono font-black text-slate-900 text-sm mt-1 block">
                       {formatRupiah(report.totalRevenue)}
                     </span>
                   </div>
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
-                    <span className="text-slate-500 block text-[11px]">HPP (Modal Kulakan Stok)</span>
+                    <span className="text-slate-500 block text-[11px]">HPP</span>
                     <span className="font-mono font-black text-slate-700 text-sm mt-1 block">
                       {formatRupiah(report.totalHPP)}
                     </span>
@@ -989,8 +1139,32 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
                   </div>
                   <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl">
                     <span className="text-emerald-800 font-bold block text-[11px]">Laba Bersih Unit</span>
-                    <span className="font-mono font-black text-emerald-900 text-base mt-1 block">
+                    <span className="font-mono font-black text-emerald-900 text-sm mt-1 block">
                       {formatRupiah(report.netProfit)}
+                    </span>
+                  </div>
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl">
+                    <span className="text-amber-900 font-bold block text-[11px] flex items-center gap-1">
+                      <Package className="w-3 h-3" />
+                      Stok Tersedia
+                    </span>
+                    <span className="font-mono font-black text-amber-950 text-sm mt-1 block">
+                      {formatRupiah(getUnitKasStok(activeUnitTab, report.netProfit).stokTersedia)}
+                    </span>
+                    <span className="text-[10px] text-amber-800/80 block truncate mt-0.5">
+                      {getUnitKasStok(activeUnitTab, report.netProfit).stokCatatan || 'Belum terjual'}
+                    </span>
+                  </div>
+                  <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl">
+                    <span className="text-blue-900 font-bold block text-[11px] flex items-center gap-1">
+                      <Wallet className="w-3 h-3" />
+                      Kas Unit
+                    </span>
+                    <span className="font-mono font-black text-blue-950 text-sm mt-1 block">
+                      {formatRupiah(getUnitKasStok(activeUnitTab, report.netProfit).kasUnit)}
+                    </span>
+                    <span className="text-[10px] text-blue-800/80 block truncate mt-0.5">
+                      Thn lalu: {formatRupiah(getUnitKasStok(activeUnitTab, report.netProfit).kasAwalTahunLalu)}
                     </span>
                   </div>
                 </div>
@@ -1072,10 +1246,13 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
                   <th className="py-3 px-4">Nama Unit Usaha</th>
                   <th className="py-3 px-4">Pengelola Resmi</th>
                   <th className="py-3 px-4 text-right">Pendapatan (Omset)</th>
-                  <th className="py-3 px-4 text-right">HPP (Modal Stok)</th>
+                  <th className="py-3 px-4 text-right">HPP</th>
                   <th className="py-3 px-4 text-right">Laba Kotor</th>
                   <th className="py-3 px-4 text-right">Beban Operasional</th>
                   <th className="py-3 px-4 text-right font-black">Laba Bersih</th>
+                  <th className="py-3 px-4 text-right text-amber-900">Stok Tersedia</th>
+                  <th className="py-3 px-4 text-right text-blue-900">Kas Unit</th>
+                  {canManageCurrentTab && <th className="py-3 px-2 text-center w-12">Atur</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1093,12 +1270,13 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
                     grossProfit: 0,
                     netProfit: 0,
                   };
+                  const ks = getUnitKasStok(uId, r.netProfit);
 
                   return (
                     <tr key={uId} className="hover:bg-slate-50 transition">
                       <td className="py-3 px-4 font-bold text-slate-900">{cfg.fullName}</td>
                       <td className="py-3 px-4">
-                        <span className="font-semibold text-blue-900 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                        <span className="font-semibold text-blue-900 bg-blue-50 px-2 py-0.5 rounded border border-blue-200 whitespace-nowrap">
                           {cfg.pengelolaName}
                         </span>
                       </td>
@@ -1111,10 +1289,73 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
                       <td className="py-3 px-4 text-right font-mono font-black text-emerald-800 text-sm">
                         {formatRupiah(r.netProfit)}
                       </td>
+                      <td className="py-3 px-4 text-right font-mono font-semibold text-amber-800">
+                        <div>{formatRupiah(ks.stokTersedia)}</div>
+                        {ks.stokCatatan && (
+                          <div className="text-[10px] font-sans font-normal text-slate-500 max-w-[140px] truncate ml-auto">
+                            {ks.stokCatatan}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-bold text-blue-900">
+                        <div>{formatRupiah(ks.kasUnit)}</div>
+                        {ks.kasAwalTahunLalu !== 0 && (
+                          <div className="text-[10px] font-sans font-normal text-slate-500">
+                            Thn lalu: {formatRupiah(ks.kasAwalTahunLalu)}
+                          </div>
+                        )}
+                      </td>
+                      {canManageCurrentTab && (
+                        <td className="py-3 px-2 text-center">
+                          {canManageBusinessUnit(effectiveUser, uId) && (
+                            <button
+                              type="button"
+                              onClick={() => openKasStokModal(uId)}
+                              className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-100 transition cursor-pointer"
+                              title="Atur Kas Tahun Lalu & Stok Tersedia"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
               </tbody>
+              {activeUnitTab === 'semua' && (
+                <tfoot className="bg-slate-100 font-bold border-t-2 border-slate-300 text-xs">
+                  {(() => {
+                    const totRev = unitReports.reduce((s, r) => s + r.totalRevenue, 0);
+                    const totHpp = unitReports.reduce((s, r) => s + r.totalHPP, 0);
+                    const totOps = unitReports.reduce((s, r) => s + r.totalOperasional, 0);
+                    const totNet = totRev - totHpp - totOps;
+                    const totStok = (Object.keys(unitConfigs) as BusinessUnitId[]).reduce(
+                      (s, uId) => s + Math.max(0, Number(kasStokMap[uId]?.stokTersedia) || 0),
+                      0
+                    );
+                    const totKasAwal = (Object.keys(unitConfigs) as BusinessUnitId[]).reduce(
+                      (s, uId) => s + (Number(kasStokMap[uId]?.kasAwalTahunLalu) || 0),
+                      0
+                    );
+                    return (
+                      <tr>
+                        <td colSpan={2} className="py-3 px-4 uppercase text-slate-900">
+                          Total Konsolidasi 4 Unit
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-slate-900">{formatRupiah(totRev)}</td>
+                        <td className="py-3 px-4 text-right font-mono text-slate-700">{formatRupiah(totHpp)}</td>
+                        <td className="py-3 px-4 text-right font-mono text-slate-900">{formatRupiah(totRev - totHpp)}</td>
+                        <td className="py-3 px-4 text-right font-mono text-rose-800">{formatRupiah(totOps)}</td>
+                        <td className="py-3 px-4 text-right font-mono font-black text-emerald-800">{formatRupiah(totNet)}</td>
+                        <td className="py-3 px-4 text-right font-mono font-black text-amber-900">{formatRupiah(totStok)}</td>
+                        <td className="py-3 px-4 text-right font-mono font-black text-blue-950">{formatRupiah(totKasAwal + totNet)}</td>
+                        {canManageCurrentTab && <td />}
+                      </tr>
+                    );
+                  })()}
+                </tfoot>
+              )}
             </table>
           </div>
         </div>
@@ -1189,7 +1430,7 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
                             {tx.type === 'penjualan' || tx.type === 'pendapatan'
                               ? 'Penjualan'
                               : tx.type === 'hpp_beli_barang' || tx.type === 'hpp'
-                              ? 'Beli Stok (HPP)'
+                              ? 'HPP'
                               : 'Beban Operasional'}
                           </span>
                         </td>
@@ -1253,16 +1494,20 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
 
             {(() => {
               const totalNet = totalBusinessProfit;
-              const totalHPPAll = unitReports.reduce((acc, curr) => acc + curr.totalHPP, 0);
-              const totalKas = Math.max(0, totalNet);
-              const totalPersediaan = totalHPPAll > 0 ? Math.round(totalHPPAll * 0.25) : 0;
+              const totalKasAwalAll = (Object.keys(unitConfigs) as BusinessUnitId[]).reduce(
+                (acc, uId) => acc + (Number(kasStokMap[uId]?.kasAwalTahunLalu) || 0),
+                0
+              );
+              const totalKas = Math.max(0, totalKasAwalAll + totalNet);
+              const totalPersediaan = (Object.keys(unitConfigs) as BusinessUnitId[]).reduce(
+                (acc, uId) => acc + Math.max(0, Number(kasStokMap[uId]?.stokTersedia) || 0),
+                0
+              );
               const totalPiutang = 0;
               const totalAktiva = totalKas + totalPersediaan + totalPiutang;
 
-              const totalHutang = totalPersediaan > 0 ? totalPersediaan : 0;
-              const totalModalAwal = 0;
-              const penyeimbang = totalAktiva - (totalHutang + totalModalAwal + totalNet);
-              const adjustedModal = totalModalAwal + penyeimbang;
+              const totalHutang = 0;
+              const adjustedModal = totalAktiva - (totalHutang + totalNet);
               const totalPasiva = totalHutang + adjustedModal + totalNet;
 
               return (
@@ -1370,9 +1615,9 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
                             const cfg = unitConfigs[uId];
                             const rep = unitReports.find((r) => r.unitId === uId);
                             const net = rep?.netProfit || 0;
-                            const hpp = rep?.totalHPP || 0;
-                            const stok = hpp > 0 ? Math.round(hpp * 0.25) : 0;
-                            const kas = Math.max(0, net);
+                            const ks = getUnitKasStok(uId, net);
+                            const stok = ks.stokTersedia;
+                            const kas = Math.max(0, ks.kasUnit);
                             return (
                               <tr key={uId} className="hover:bg-slate-50">
                                 <td className="py-2.5 px-3 font-bold text-slate-900">{cfg.name}</td>
@@ -1413,16 +1658,15 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
               netProfit: 0,
             };
 
-            const modalAwalUnit = 0;
-            const kasUnit = Math.max(0, modalAwalUnit + (report.totalRevenue - report.totalHPP - report.totalOperasional));
-            const persediaanStok = report.totalHPP > 0 ? Math.round(report.totalHPP * 0.25) : 0;
+            const ks = getUnitKasStok(activeUnitTab, report.netProfit);
+            const kasUnit = Math.max(0, ks.kasUnit);
+            const persediaanStok = ks.stokTersedia;
             const piutangDagang = 0;
             const totalAktiva = kasUnit + persediaanStok + piutangDagang;
 
-            const hutangDagang = persediaanStok > 0 ? persediaanStok : 0;
+            const hutangDagang = 0;
             const labaBersihUnit = report.netProfit;
-            const penyeimbang = totalAktiva - (hutangDagang + modalAwalUnit + labaBersihUnit);
-            const modalDisetorUnit = modalAwalUnit + penyeimbang;
+            const modalDisetorUnit = totalAktiva - (hutangDagang + labaBersihUnit);
             const totalPasiva = hutangDagang + modalDisetorUnit + labaBersihUnit;
 
             return (
@@ -1572,7 +1816,7 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
                     <p className="text-sm font-mono font-bold text-slate-900 mt-1">{formatRupiah(report.totalRevenue)}</p>
                   </div>
                   <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50">
-                    <span className="text-[11px] text-slate-500 font-medium">HPP (Modal Barang)</span>
+                    <span className="text-[11px] text-slate-500 font-medium">HPP</span>
                     <p className="text-sm font-mono font-bold text-slate-900 mt-1">{formatRupiah(report.totalHPP)}</p>
                   </div>
                   <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50">
@@ -1647,7 +1891,7 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none disabled:bg-slate-100"
                 >
                   <option value="penjualan">Penjualan / Pendapatan Omset (+)</option>
-                  <option value="hpp_beli_barang">Pembelian Stok / HPP Barang (-)</option>
+                  <option value="hpp_beli_barang">HPP (-)</option>
                   <option value="beban_operasional">Beban Operasional Unit (-)</option>
                 </select>
               </div>
@@ -1738,6 +1982,120 @@ export const LaporanUnitUsahaView: React.FC<LaporanUnitUsahaViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* MODAL: ATUR KAS TAHUN LALU & STOK TERSEDIA (BELUM TERJUAL) */}
+      {kasStokModalUnit && (() => {
+        const cfg = unitConfigs[kasStokModalUnit];
+        const rep = unitReports.find((r) => r.unitId === kasStokModalUnit);
+        const netProfit = rep?.netProfit || 0;
+        const previewKas = (Number(kasStokForm.kasAwalTahunLalu) || 0) + netProfit;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs overflow-y-auto">
+            <div className="relative w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-6">
+              <div className="flex items-center justify-between border-b border-slate-200 bg-slate-900 px-6 py-4 text-white">
+                <h3 className="font-bold text-sm flex items-center gap-2">
+                  <Wallet className="w-4 h-4 text-amber-400" />
+                  <span>Atur Kas &amp; Stok Tersedia</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setKasStokModalUnit(null)}
+                  className="rounded-lg p-1 text-slate-300 hover:bg-white/10 hover:text-white transition cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveKasStok} className="p-6 space-y-4">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+                    Unit Usaha
+                  </span>
+                  <span className="font-extrabold text-sm text-slate-900 block mt-0.5">
+                    {cfg.fullName}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Kas Awal / Sisa Kas Tahun Lalu (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1000}
+                    value={kasStokForm.kasAwalTahunLalu}
+                    onChange={(e) =>
+                      setKasStokForm({
+                        ...kasStokForm,
+                        kasAwalTahunLalu: e.target.value === '' ? '' : Number(e.target.value),
+                      })
+                    }
+                    placeholder="Contoh: 2500000"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-blue-900"
+                  />
+                  <div className="mt-1.5 px-3 py-2 rounded-lg bg-blue-50 border border-blue-200 text-[11px] flex justify-between items-center text-blue-950">
+                    <span>Total Kas Unit (Thn lalu + Laba berjalan):</span>
+                    <span className="font-mono font-black">{formatRupiah(previewKas)}</span>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Stok Tersedia / Belum Terjual (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1000}
+                    value={kasStokForm.stokTersedia}
+                    onChange={(e) =>
+                      setKasStokForm({
+                        ...kasStokForm,
+                        stokTersedia: e.target.value === '' ? '' : Number(e.target.value),
+                      })
+                    }
+                    placeholder="Contoh: 1500000"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-amber-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Catatan Rincian Stok (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={kasStokForm.stokCatatan}
+                    onChange={(e) =>
+                      setKasStokForm({ ...kasStokForm, stokCatatan: e.target.value })
+                    }
+                    placeholder="Contoh: 10 tabung APAR 6kg, 20 paket beras"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-blue-900"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setKasStokModalUnit(null)}
+                    className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 text-xs font-bold rounded-xl bg-blue-900 hover:bg-blue-950 text-white shadow-md cursor-pointer"
+                  >
+                    Simpan Kas &amp; Stok
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
