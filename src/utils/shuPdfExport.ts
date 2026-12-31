@@ -839,8 +839,8 @@ export async function exportShuSummaryPdf(params: {
   pdf.line(marginX, y, pageWidth - marginX, y);
   y += 2.2;
 
-  const cCols = [10, 82, 28, 14, 18, 30]; // sum = 182
-  const cHeaders = ['No', 'Uraian', 'Nominal (Rp)', 'Qty', 'Dihitung?', 'Jumlah (Rp)'];
+  const cCols = [10, 100, 28, 14, 30]; // sum = 182
+  const cHeaders = ['No', 'Uraian', 'Nominal (Rp)', 'Qty', 'Jumlah (Rp)'];
   x = marginX;
   pdf.setDrawColor(...COLORS.navy);
   pdf.setLineWidth(0.24);
@@ -850,7 +850,7 @@ export async function exportShuSummaryPdf(params: {
     pdf.setFont('helvetica', 'bold');
     pdf.setFontSize(7.1);
     pdf.setTextColor(...COLORS.navy);
-    drawCellText(pdf, h, x, y, cCols[i], headerH, i === 0 || i === 3 || i === 4 ? 'center' : i === 1 ? 'left' : 'right', 1.6);
+    drawCellText(pdf, h, x, y, cCols[i], headerH, i === 0 || i === 3 ? 'center' : i === 1 ? 'left' : 'right', 1.6);
     x += cCols[i];
   });
   y += headerH;
@@ -872,16 +872,15 @@ export async function exportShuSummaryPdf(params: {
       fitText(pdf, label, cCols[1] - 3),
       formatIdNum(row.nominal, false),
       String(row.qty),
-      row.counted ? 'Ya' : 'Tidak',
-      formatIdNum(row.counted ? row.jumlah : 0, true),
+      formatIdNum(row.jumlah, true),
     ];
     vals.forEach((v, i) => {
       pdf.setFillColor(...bg);
       pdf.rect(x, y, cCols[i], cRowH, 'FD');
       pdf.setFont('helvetica', 'normal');
       pdf.setFontSize(7.0);
-      pdf.setTextColor(...(row.counted ? COLORS.navy : COLORS.slateMuted));
-      drawCellText(pdf, v, x, y, cCols[i], cRowH, i === 0 || i === 3 || i === 4 ? 'center' : i === 1 ? 'left' : 'right', 1.5);
+      pdf.setTextColor(...COLORS.navy);
+      drawCellText(pdf, v, x, y, cCols[i], cRowH, i === 0 || i === 3 ? 'center' : i === 1 ? 'left' : 'right', 1.5);
       x += cCols[i];
     });
     y += cRowH;
@@ -890,17 +889,17 @@ export async function exportShuSummaryPdf(params: {
   ratRows.forEach((r, i) => drawCostRow(r, i));
 
   // Subtotal Biaya RAT
-  const subLabelW = cCols[0] + cCols[1] + cCols[2] + cCols[3] + cCols[4];
+  const subLabelW = cCols[0] + cCols[1] + cCols[2] + cCols[3];
   pdf.setDrawColor(...COLORS.navy);
   pdf.setLineWidth(0.22);
   pdf.setFillColor(...COLORS.subHeaderBg);
   pdf.rect(marginX, y, subLabelW, 5.6, 'FD');
-  pdf.rect(marginX + subLabelW, y, cCols[5], 5.6, 'FD');
+  pdf.rect(marginX + subLabelW, y, cCols[4], 5.6, 'FD');
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(7.3);
   pdf.setTextColor(...COLORS.navy);
   drawCellText(pdf, 'Jumlah Biaya RAT', marginX, y, subLabelW, 5.6, 'right', 2);
-  drawCellText(pdf, formatIdNum(totalBiayaRat, false), marginX + subLabelW, y, cCols[5], 5.6, 'right', 1.6);
+  drawCellText(pdf, formatIdNum(totalBiayaRat, false), marginX + subLabelW, y, cCols[4], 5.6, 'right', 1.6);
   y += 5.6;
 
   otherCostRows.forEach((r, i) => drawCostRow(r, i));
@@ -910,13 +909,13 @@ export async function exportShuSummaryPdf(params: {
   pdf.setLineWidth(0.26);
   pdf.setFillColor(...COLORS.totalBg);
   pdf.rect(marginX, y, subLabelW, 6.0, 'FD');
-  pdf.rect(marginX + subLabelW, y, cCols[5], 6.0, 'FD');
+  pdf.rect(marginX + subLabelW, y, cCols[4], 6.0, 'FD');
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(7.5);
   pdf.setTextColor(...COLORS.navy);
   drawCellText(pdf, 'TOTAL BIAYA', marginX, y, subLabelW, 6.0, 'right', 2);
   pdf.setTextColor(...COLORS.maroon);
-  drawCellText(pdf, formatIdNum(totalBiayaAll, false), marginX + subLabelW, y, cCols[5], 6.0, 'right', 1.6);
+  drawCellText(pdf, formatIdNum(totalBiayaAll, false), marginX + subLabelW, y, cCols[4], 6.0, 'right', 1.6);
   y += 8.5;
 
   // Summary box: Hasil Usaha - Total Biaya = SHU yang Dibagikan

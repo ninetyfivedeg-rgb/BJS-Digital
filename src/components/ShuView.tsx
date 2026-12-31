@@ -10,9 +10,7 @@ import {
   FileSpreadsheet,
   Users,
   Search,
-  RefreshCw,
   Receipt,
-  AlertCircle,
   Plus,
   Trash2,
   Lock,
@@ -21,7 +19,6 @@ import {
   Calculator,
   X,
   Eye,
-  Sparkles,
   Info,
 } from 'lucide-react';
 import {
@@ -30,11 +27,13 @@ import {
   Loan,
   LoanRepayment,
   BusinessUnitReport,
+  BusinessUnitTransaction,
   UserRole,
   AuthUser,
   CooperativeSummary,
 } from '../types';
 import { formatRupiah, terbilangRupiah } from '../utils/formatters';
+import { calculateBusinessUnitReports } from '../utils/storage';
 import {
   calculateMemberShuBreakdown,
   MemberShuFormulaRow,
@@ -53,6 +52,7 @@ interface ShuViewProps {
   savings: SavingsTransaction[];
   loans: Loan[];
   repayments: LoanRepayment[];
+  businessTransactions?: BusinessUnitTransaction[];
   businessReports?: BusinessUnitReport[];
   totalBusinessProfit?: number;
   userRole?: UserRole;
@@ -89,6 +89,7 @@ interface ShuDistRule {
 
 interface PersistedShuYearState {
   operationalRatePct: number;
+  taxRatePct: number;
   unitItems: UnitUsahaInput[];
   costItems: CostItemInput[];
   distRules: ShuDistRule[];
@@ -162,6 +163,42 @@ function formatIdTarif(val: number, decimals = 4): string {
   }).format(num);
 }
 
+interface ThousandInputProps {
+  value: number;
+  onChange: (val: number) => void;
+  className?: string;
+  placeholder?: string;
+}
+
+const ThousandInput: React.FC<ThousandInputProps> = ({
+  value,
+  onChange,
+  className = '',
+  placeholder = '0',
+}) => {
+  const numeric = Math.max(0, Math.round(Number(value) || 0));
+  const formatted =
+    numeric === 0 && placeholder !== '0'
+      ? ''
+      : new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(numeric);
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const digits = e.target.value.replace(/\D/g, '');
+    onChange(digits === '' ? 0 : parseInt(digits, 10));
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      value={formatted}
+      placeholder={placeholder}
+      onChange={handleChange}
+      className={className}
+    />
+  );
+};
+
 function buildDefaultCostItems(eligibleCount: number): CostItemInput[] {
   const rat: CostItemInput[] = DEFAULT_RAT_ITEMS.map((item) => ({
     ...item,
@@ -196,6 +233,7 @@ function buildDefaultCostItems(eligibleCount: number): CostItemInput[] {
 function buildExcel2025Preset(eligibleCount: number): PersistedShuYearState {
   return {
     operationalRatePct: 2.5,
+    taxRatePct: 0.5,
     unitItems: [
       { id: 'u1', key: 'refill_apar', name: 'Refill APAR', laba: 45425900, perputaranModal: 0 },
       { id: 'u2', key: 'penjualan_apar', name: 'Penjualan APAR', laba: 5875000, perputaranModal: 1375000 },
@@ -217,7 +255,7 @@ function buildExcel2025Preset(eligibleCount: number): PersistedShuYearState {
       },
       {
         id: 'l2',
-        uraian: 'Pajak (0,5%)',
+        uraian: 'Pajak',
         nominal: 451321,
         qty: 1,
         counted: true,
@@ -237,6 +275,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
   members,
   savings,
   repayments,
+  businessTransactions,
   businessReports = [],
   userRole = 'pengurus',
   currentUser,
@@ -271,58 +310,91 @@ export const ShuView: React.FC<ShuViewProps> = ({
     [members]
   );
 
-  // Read live unit profits from businessReports & loan repayments for a given year
-  const buildLiveUnitItems = useCallback(
-    (targetYear: number): UnitUsahaInput[] => {
-      const findProfit = (keys: string[], unitIds: string[]): number => {
-        const found = businessReports.find(
-          (r) => (r.key && keys.includes(r.key)) || unitIds.includes(r.unitId)
-        );
-        return found ? Number(found.netProfit) || 0 : 0;
-      };
+  // Compute live unit profits from Laporan Unit Usaha (filtered strictly by targetYear) & Simpan Pinjam repayments
+  const getLinkedLabaByKey = useCallback(
+    (targetYear: number): Record<UnitUsahaInput['key'], number> => {
+      let refillApar = 0;
+      let penjualanApar = 0;
+      let sembako = 0;
+      let atribut = 0;
+
+      if (businessTransactions !== undefined) {
+        const yearTx = businessTransactions.filter((t) => getTxYear(t.date) === targetYear);
+        const calc = calculateBusinessUnitReports(yearTx);
+        refillApar = Number(calc.profitByKey.apar_refill) || 0;
+        penjualanApar = Number(calc.profitByKey.apar_sales) || 0;
+        sembako = Number(calc.profitByKey.sembako) || 0;
+        atribut = Number(calc.profitByKey.atribut) || 0;
+      } else {
+        const findProfit = (keys: string[], unitIds: string[]): number => {
+          const found = businessReports.find(
+            (r) => (r.key && keys.includes(r.key)) || unitIds.includes(r.unitId)
+          );
+          return found ? Number(found.netProfit) || 0 : 0;
+        };
+        refillApar = findProfit(['apar_refill'], ['apar']);
+        penjualanApar = findProfit(['apar_sales'], ['alat_kebakaran']);
+        sembako = findProfit(['sembako'], ['sembako']);
+        atribut = findProfit(['atribut'], ['atribut']);
+      }
+
       const spInterest = repayments
         .filter((r) => getTxYear(r.date) === targetYear)
         .reduce((acc, r) => acc + (Number(r.interestAmount) || 0), 0);
 
+      return {
+        refill_apar: refillApar,
+        penjualan_apar: penjualanApar,
+        sembako,
+        simpan_pinjam: spInterest,
+        atribut,
+      };
+    },
+    [businessTransactions, businessReports, repayments]
+  );
+
+  const buildLiveUnitItems = useCallback(
+    (targetYear: number): UnitUsahaInput[] => {
+      const labaMap = getLinkedLabaByKey(targetYear);
       return [
         {
           id: 'u1',
           key: 'refill_apar',
           name: 'Refill APAR',
-          laba: findProfit(['apar_refill'], ['apar']),
+          laba: labaMap.refill_apar,
           perputaranModal: 0,
         },
         {
           id: 'u2',
           key: 'penjualan_apar',
           name: 'Penjualan APAR',
-          laba: findProfit(['apar_sales'], ['alat_kebakaran']),
+          laba: labaMap.penjualan_apar,
           perputaranModal: 0,
         },
         {
           id: 'u3',
           key: 'sembako',
           name: 'Penjualan Sembako',
-          laba: findProfit(['sembako'], ['sembako']),
+          laba: labaMap.sembako,
           perputaranModal: 0,
         },
         {
           id: 'u4',
           key: 'simpan_pinjam',
           name: 'Simpan Pinjam',
-          laba: spInterest,
+          laba: labaMap.simpan_pinjam,
           perputaranModal: 0,
         },
         {
           id: 'u5',
           key: 'atribut',
           name: 'Atribut',
-          laba: findProfit(['atribut'], ['atribut']),
+          laba: labaMap.atribut,
           perputaranModal: 0,
         },
       ];
     },
-    [businessReports, repayments]
+    [getLinkedLabaByKey]
   );
 
   const loadStateForYear = useCallback(
@@ -332,15 +404,23 @@ export const ShuView: React.FC<ShuViewProps> = ({
         if (raw) {
           const parsed = JSON.parse(raw) as Partial<PersistedShuYearState>;
           if (Array.isArray(parsed.unitItems) && Array.isArray(parsed.costItems)) {
+            const loadedDistRules =
+              Array.isArray(parsed.distRules) && parsed.distRules.length > 0
+                ? parsed.distRules.map((d) => ({
+                    ...d,
+                    persentase: Math.max(0, Number(d.persentase) || 0),
+                  }))
+                : DEFAULT_DIST_RULES;
             return {
               fromStorage: true,
               state: {
                 operationalRatePct:
                   typeof parsed.operationalRatePct === 'number' ? parsed.operationalRatePct : 2.5,
+                taxRatePct:
+                  typeof parsed.taxRatePct === 'number' ? parsed.taxRatePct : 0.5,
                 unitItems: parsed.unitItems,
-                costItems: parsed.costItems,
-                // Pembagian SHU & komponen anggota selalu mengacu pada rumus tetap ART
-                distRules: DEFAULT_DIST_RULES,
+                costItems: parsed.costItems.map((c) => ({ ...c, counted: true })),
+                distRules: loadedDistRules,
                 porsiUsaha: OFFICIAL_MEMBER_SHU_PORTIONS.jasaUsaha,
                 porsiSimpanan: OFFICIAL_MEMBER_SHU_PORTIONS.jasaSimpanan,
                 porsiPinjaman: OFFICIAL_MEMBER_SHU_PORTIONS.jasaPinjaman,
@@ -355,6 +435,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
         fromStorage: false,
         state: {
           operationalRatePct: 2.5,
+          taxRatePct: 0.5,
           unitItems: buildLiveUnitItems(year),
           costItems: buildDefaultCostItems(eligibleMembersCount),
           distRules: DEFAULT_DIST_RULES,
@@ -409,11 +490,15 @@ export const ShuView: React.FC<ShuViewProps> = ({
     }
   }, [shuState, selectedYear]);
 
-  // ===== SECTION I: HASIL USAHA (EXACT UNROUNDED ARITHMETIC) =====
+  // ===== SECTION I: HASIL USAHA (LABA OTOMATIS LINK LAPORAN UNIT USAHA & SIMPAN PINJAM) =====
+  const linkedLabaByKey = useMemo(
+    () => getLinkedLabaByKey(selectedYear),
+    [getLinkedLabaByKey, selectedYear]
+  );
   const rateDecimal = Math.max(0, Number(shuState.operationalRatePct) || 0) / 100;
   const unitCalculated = useMemo(() => {
     return shuState.unitItems.map((u) => {
-      const laba = Math.max(0, Number(u.laba) || 0);
+      const laba = Math.max(0, Number(linkedLabaByKey[u.key]) || 0);
       const modal = Math.max(0, Number(u.perputaranModal) || 0);
       const sisa = laba - modal;
       const biayaOpsExact = sisa * rateDecimal;
@@ -429,7 +514,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
         hasilUsaha: Math.round(hasilUsahaExact),
       };
     });
-  }, [shuState.unitItems, rateDecimal]);
+  }, [shuState.unitItems, linkedLabaByKey, rateDecimal]);
 
   const totalLaba = unitCalculated.reduce((s, u) => s + u.laba, 0);
   const totalModal = unitCalculated.reduce((s, u) => s + u.perputaranModal, 0);
@@ -442,34 +527,42 @@ export const ShuView: React.FC<ShuViewProps> = ({
   const labaSimpanPinjam = simpanPinjamUnit ? simpanPinjamUnit.laba : 0;
 
   // ===== SECTION II: BIAYA DAN SHU =====
+  const taxRatePct = Math.max(0, Math.min(100, Number(shuState.taxRatePct ?? 0.5) || 0));
   const ratItemsRaw = shuState.costItems.filter((c) => c.group === 'rat');
   const ratCalculated = ratItemsRaw.map((c) => ({
     ...c,
-    jumlah: c.counted ? (Number(c.nominal) || 0) * (Number(c.qty) || 0) : 0,
+    counted: true,
+    jumlah: (Number(c.nominal) || 0) * (Number(c.qty) || 0),
   }));
   const totalBiayaRat = ratCalculated.reduce((s, c) => s + c.jumlah, 0);
 
-  // Tax formula: 0.5% × max(0, Total Hasil Usaha - Jumlah Biaya RAT)
-  const autoTaxNominal = Math.round(Math.max(0, totalHasilUsahaExact - totalBiayaRat) * 0.005);
+  // Tax formula: taxRatePct% × max(0, Total Hasil Usaha - Jumlah Biaya RAT)
+  const autoTaxNominal = Math.round(
+    Math.max(0, totalHasilUsahaExact - totalBiayaRat) * (taxRatePct / 100)
+  );
 
   const otherItemsRaw = shuState.costItems.filter((c) => c.group === 'lainnya');
   const otherCalculated = otherItemsRaw.map((c) => {
     let effectiveNominal = Number(c.nominal) || 0;
     let effectiveQty = Number(c.qty) || 0;
+    let effectiveUraian = c.uraian;
     let note = '';
 
     if (c.autoKind === 'pajak') {
       effectiveNominal = autoTaxNominal;
       effectiveQty = 1;
-      note = 'Rumus 0,5%';
+      effectiveUraian = `Pajak (${formatIdPercent(taxRatePct)})`;
+      note = `Rumus ${formatIdPercent(taxRatePct)}`;
     } else if (c.autoKind === 'thr' && !c.manualOverride && eligibleMembersCount > 0) {
       effectiveQty = eligibleMembersCount;
       note = 'Auto jml anggota';
     }
 
-    const jumlah = c.counted ? effectiveNominal * effectiveQty : 0;
+    const jumlah = effectiveNominal * effectiveQty;
     return {
       ...c,
+      counted: true,
+      effectiveUraian,
       effectiveNominal,
       effectiveQty,
       jumlah,
@@ -483,18 +576,21 @@ export const ShuView: React.FC<ShuViewProps> = ({
   const shuDibagikanRaw = totalHasilUsaha - totalBiayaAll;
   const shuDibagikan = Math.max(0, shuDibagikanRaw);
 
-  // ===== SECTION III: PEMBAGIAN SHU (100% FORMULA-DRIVEN DARI SHU DIBAGIKAN & ART) =====
+  // ===== SECTION III: PEMBAGIAN SHU (DINAMIS DARI SHU DIBAGIKAN & PERSENTASE) =====
+  const activeDistRules =
+    shuState.distRules && shuState.distRules.length > 0 ? shuState.distRules : DEFAULT_DIST_RULES;
   const distCalculated = useMemo(() => {
-    return DEFAULT_DIST_RULES.map((d) => ({
+    return activeDistRules.map((d) => ({
       ...d,
-      nominal: Math.round(shuDibagikan * (d.persentase / 100)),
+      nominal: Math.round(shuDibagikan * ((Number(d.persentase) || 0) / 100)),
     }));
-  }, [shuDibagikan]);
+  }, [activeDistRules, shuDibagikan]);
 
-  const totalDistPct = DEFAULT_DIST_RULES.reduce((s, d) => s + d.persentase, 0);
+  const totalDistPct = activeDistRules.reduce((s, d) => s + (Number(d.persentase) || 0), 0);
   const totalDistNominal = distCalculated.reduce((s, d) => s + d.nominal, 0);
 
   const anggotaRule = distCalculated.find((d) => d.isAnggota);
+  const anggotaPct = anggotaRule ? Number(anggotaRule.persentase) || 0 : OFFICIAL_SHU_DIST_PERCENTAGES.anggota;
   const shuUntukAnggota = anggotaRule ? anggotaRule.nominal : 0;
 
   // ===== SECTION IV: RINCIAN SHU PER ANGGOTA (100% FORMULA ENGINE) =====
@@ -530,6 +626,29 @@ export const ShuView: React.FC<ShuViewProps> = ({
   // Handlers
   const updateOperationalRate = (val: number) => {
     setShuState((prev) => ({ ...prev, operationalRatePct: Math.max(0, Math.min(50, val)) }));
+  };
+
+  const updateTaxRate = (val: number) => {
+    hasSavedStateRef.current = true;
+    const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(100, val)) : 0;
+    setShuState((prev) => ({ ...prev, taxRatePct: safeVal }));
+  };
+
+  const updateDistPercentage = (id: string, val: number) => {
+    hasSavedStateRef.current = true;
+    const safeVal = Number.isFinite(val) ? Math.max(0, Math.min(100, val)) : 0;
+    setShuState((prev) => ({
+      ...prev,
+      distRules: (prev.distRules && prev.distRules.length > 0
+        ? prev.distRules
+        : DEFAULT_DIST_RULES
+      ).map((d) => (d.id === id ? { ...d, persentase: safeVal } : d)),
+    }));
+  };
+
+  const handleResetDistRules = () => {
+    hasSavedStateRef.current = true;
+    setShuState((prev) => ({ ...prev, distRules: DEFAULT_DIST_RULES }));
   };
 
   const updateUnitItem = (id: string, field: 'laba' | 'perputaranModal', val: number) => {
@@ -577,19 +696,6 @@ export const ShuView: React.FC<ShuViewProps> = ({
     }));
   };
 
-  const handleSyncLiveData = () => {
-    hasSavedStateRef.current = true;
-    setShuState((prev) => ({
-      ...prev,
-      unitItems: buildLiveUnitItems(selectedYear),
-    }));
-  };
-
-  const handleApplyExcel2025Preset = () => {
-    hasSavedStateRef.current = true;
-    setShuState(buildExcel2025Preset(eligibleMembersCount));
-  };
-
   const handleExportMembersPdf = async () => {
     setIsExportingPdf(true);
     try {
@@ -607,7 +713,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
           totalHasilUsaha,
           totalBiayaAll,
           shuDibagikan,
-          persentaseAnggota: OFFICIAL_SHU_DIST_PERCENTAGES.anggota,
+          persentaseAnggota: anggotaPct,
         },
       });
     } finally {
@@ -636,14 +742,14 @@ export const ShuView: React.FC<ShuViewProps> = ({
           uraian: r.uraian,
           nominal: r.nominal,
           qty: r.qty,
-          counted: r.counted,
+          counted: true,
           jumlah: r.jumlah,
         })),
         otherCostRows: otherCalculated.map((r) => ({
-          uraian: r.uraian,
+          uraian: r.effectiveUraian,
           nominal: r.effectiveNominal,
           qty: r.effectiveQty,
-          counted: r.counted,
+          counted: true,
           jumlah: r.jumlah,
           note: r.note,
         })),
@@ -870,7 +976,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
             Perhitungan &amp; Pembagian SHU Otomatis
           </h2>
           <p className="text-xs text-blue-200 mt-1">
-            Input manual hanya pada <strong>I. Hasil Usaha</strong> &amp; <strong>II. Biaya SHU</strong> — Bagian III &amp; IV dihitung otomatis dengan formula.
+            Laba pada <strong>I. Hasil Usaha</strong> terhubung otomatis dari Laporan Unit Usaha &amp; Jasa Simpan Pinjam Tahun Buku {selectedYear} — Bagian III &amp; IV dihitung otomatis dengan formula.
           </p>
         </div>
 
@@ -909,16 +1015,6 @@ export const ShuView: React.FC<ShuViewProps> = ({
           </button>
         </div>
       </div>
-
-      {/* Warning if Biaya > Hasil Usaha */}
-      {totalHasilUsaha > 0 && shuDibagikanRaw < 0 && (
-        <div className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs flex items-center gap-2.5">
-          <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
-          <span>
-            Total Biaya ({formatRupiah(totalBiayaAll)}) melebihi Hasil Usaha ({formatRupiah(totalHasilUsaha)}), sehingga SHU yang dibagikan = <strong>Rp 0</strong>.
-          </span>
-        </div>
-      )}
 
       {/* 4 KPI Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -978,7 +1074,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
             {formatRupiah(shuUntukAnggota)}
           </div>
           <div className="text-[11px] text-emerald-800/80 mt-1">
-            {formatIdPercent(OFFICIAL_SHU_DIST_PERCENTAGES.anggota)} &bull; {formulaResult.jumlahAnggota} anggota berhak
+            {formatIdPercent(anggotaPct)} &bull; {formulaResult.jumlahAnggota} anggota berhak
           </div>
         </div>
       </div>
@@ -1005,15 +1101,6 @@ export const ShuView: React.FC<ShuViewProps> = ({
             >
               <Icon className="w-4 h-4" />
               <span>{tab.label}</span>
-              <span
-                className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
-                  tab.badge === 'Input'
-                    ? 'bg-amber-100 text-amber-800'
-                    : 'bg-blue-100 text-blue-800'
-                }`}
-              >
-                {tab.badge}
-              </span>
             </button>
           );
         })}
@@ -1027,31 +1114,6 @@ export const ShuView: React.FC<ShuViewProps> = ({
               <h3 className="text-sm font-bold text-slate-900">
                 I. Hasil Usaha — Tahun Buku {selectedYear}
               </h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Formula: <span className="font-mono">Biaya Operasional = (Laba − Perputaran Modal) × Tarif</span> &bull; <span className="font-mono">Hasil Usaha = (Laba − Perputaran Modal) − Biaya Ops</span>
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {canEditShu && selectedYear === 2025 && (
-                <button
-                  type="button"
-                  onClick={handleApplyExcel2025Preset}
-                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1.5 rounded-lg transition cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Isi Contoh Excel 2025</span>
-                </button>
-              )}
-              {canEditShu && (
-                <button
-                  type="button"
-                  onClick={handleSyncLiveData}
-                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-1.5 rounded-lg transition cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Sinkron Data Riil {selectedYear}</span>
-                </button>
-              )}
             </div>
           </div>
 
@@ -1061,7 +1123,12 @@ export const ShuView: React.FC<ShuViewProps> = ({
                 <tr>
                   <th className="py-3 px-3 text-center w-12">No</th>
                   <th className="py-3 px-4">Unit Usaha</th>
-                  <th className="py-3 px-4 text-right bg-amber-50/70">Laba (Rp)</th>
+                  <th className="py-3 px-4 text-right bg-blue-50/70" title="Terhubung otomatis dari Laporan Unit Usaha & Jasa Simpan Pinjam tahun berjalan">
+                    <span className="inline-flex items-center justify-end gap-1">
+                      Laba (Rp)
+                      <Lock className="w-3 h-3 text-blue-700" />
+                    </span>
+                  </th>
                   <th className="py-3 px-4 text-right bg-amber-50/70">Perputaran Modal (Rp)</th>
                   <th className="py-3 px-4 text-right">
                     Biaya Operasional ({formatIdPercent(shuState.operationalRatePct)})
@@ -1074,30 +1141,23 @@ export const ShuView: React.FC<ShuViewProps> = ({
                   <tr key={item.id} className="hover:bg-slate-50 transition">
                     <td className="py-3 px-3 text-center font-mono text-slate-500">{idx + 1}</td>
                     <td className="py-3 px-4 font-bold text-slate-900">{item.name}</td>
-                    <td className="py-2.5 px-4 text-right bg-amber-50/30">
-                      {canEditShu ? (
-                        <input
-                          type="number"
-                          min={0}
-                          value={item.laba}
-                          onChange={(e) => updateUnitItem(item.id, 'laba', Number(e.target.value))}
-                          className="w-36 px-2.5 py-1.5 text-right font-mono font-bold text-xs rounded-lg border border-amber-300 bg-white focus:outline-none focus:border-blue-900"
-                        />
-                      ) : (
-                        <span className="font-mono font-bold text-slate-900">
-                          {formatIdNumber(item.laba, true)}
-                        </span>
-                      )}
+                    <td className="py-3 px-4 text-right bg-blue-50/25">
+                      <span
+                        className="font-mono font-bold text-slate-900"
+                        title={
+                          item.key === 'simpan_pinjam'
+                            ? `Otomatis dari total jasa/bunga pinjaman tahun ${selectedYear}`
+                            : `Otomatis dari Laba Bersih Laporan Unit Usaha tahun ${selectedYear}`
+                        }
+                      >
+                        {formatIdNumber(item.laba, true)}
+                      </span>
                     </td>
                     <td className="py-2.5 px-4 text-right bg-amber-50/30">
                       {canEditShu ? (
-                        <input
-                          type="number"
-                          min={0}
+                        <ThousandInput
                           value={item.perputaranModal}
-                          onChange={(e) =>
-                            updateUnitItem(item.id, 'perputaranModal', Number(e.target.value))
-                          }
+                          onChange={(val) => updateUnitItem(item.id, 'perputaranModal', val)}
                           className="w-36 px-2.5 py-1.5 text-right font-mono text-xs rounded-lg border border-amber-300 bg-white focus:outline-none focus:border-blue-900"
                         />
                       ) : (
@@ -1168,7 +1228,8 @@ export const ShuView: React.FC<ShuViewProps> = ({
                 II. Biaya dan Sisa Hasil Usaha — Tahun Buku {selectedYear}
               </h3>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Pajak (0,5%) otomatis dihitung dari <span className="font-mono">0,5% × (Hasil Usaha − Jumlah Biaya RAT)</span>.
+                Pajak ({formatIdPercent(taxRatePct)}) otomatis dihitung dari{' '}
+                <span className="font-mono">{formatIdPercent(taxRatePct)} × (Hasil Usaha − Jumlah Biaya RAT)</span>.
               </p>
             </div>
             {canEditShu && (
@@ -1204,12 +1265,10 @@ export const ShuView: React.FC<ShuViewProps> = ({
                 className="sm:col-span-5 px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white"
                 required
               />
-              <input
-                type="number"
-                min={0}
+              <ThousandInput
+                value={Number(newCostNominal) || 0}
+                onChange={(val) => setNewCostNominal(val === 0 ? '' : String(val))}
                 placeholder="Nominal (Rp)"
-                value={newCostNominal}
-                onChange={(e) => setNewCostNominal(e.target.value)}
                 className="sm:col-span-2 px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white font-mono text-right"
               />
               <input
@@ -1237,7 +1296,6 @@ export const ShuView: React.FC<ShuViewProps> = ({
                   <th className="py-3 px-4">Uraian</th>
                   <th className="py-3 px-4 text-right bg-amber-50/70">Nominal (Rp)</th>
                   <th className="py-3 px-3 text-center bg-amber-50/70 w-24">Qty</th>
-                  <th className="py-3 px-3 text-center w-24">Dihitung?</th>
                   <th className="py-3 px-4 text-right">Jumlah (Rp)</th>
                   {canEditShu && <th className="py-3 px-2 w-10"></th>}
                 </tr>
@@ -1261,14 +1319,10 @@ export const ShuView: React.FC<ShuViewProps> = ({
                     </td>
                     <td className="py-2 px-4 text-right bg-amber-50/25">
                       {canEditShu ? (
-                        <input
-                          type="number"
-                          min={0}
+                        <ThousandInput
                           value={item.nominal}
-                          onChange={(e) =>
-                            updateCostItem(item.id, { nominal: Math.max(0, Number(e.target.value) || 0) })
-                          }
-                          className="w-28 px-2 py-1 text-right font-mono text-xs rounded border border-amber-300 bg-white focus:outline-none focus:border-blue-900"
+                          onChange={(val) => updateCostItem(item.id, { nominal: val })}
+                          className="w-32 px-2 py-1 text-right font-mono text-xs rounded border border-amber-300 bg-white focus:outline-none focus:border-blue-900"
                         />
                       ) : (
                         <span className="font-mono">{formatIdNumber(item.nominal, false)}</span>
@@ -1289,23 +1343,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
                         <span className="font-mono">{item.qty}</span>
                       )}
                     </td>
-                    <td className="py-2 px-3 text-center">
-                      <button
-                        type="button"
-                        disabled={!canEditShu}
-                        onClick={() => updateCostItem(item.id, { counted: !item.counted })}
-                        className={`px-2.5 py-1 rounded text-[11px] font-bold transition ${
-                          canEditShu ? 'cursor-pointer' : 'cursor-default'
-                        } ${
-                          item.counted
-                            ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                            : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                        }`}
-                      >
-                        {item.counted ? 'Ya' : 'Tidak'}
-                      </button>
-                    </td>
-                    <td className={`py-2.5 px-4 text-right font-mono font-bold ${item.counted ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
+                    <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
                       {formatIdNumber(item.jumlah, true)}
                     </td>
                     {canEditShu && (
@@ -1325,7 +1363,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
 
                 {/* Subtotal Biaya RAT */}
                 <tr className="bg-blue-50/70 font-bold border-y border-blue-200">
-                  <td colSpan={5} className="py-2.5 px-4 text-right text-blue-950">
+                  <td colSpan={4} className="py-2.5 px-4 text-right text-blue-950">
                     Jumlah Biaya RAT
                   </td>
                   <td className="py-2.5 px-4 text-right font-mono font-black text-blue-950">
@@ -1342,7 +1380,34 @@ export const ShuView: React.FC<ShuViewProps> = ({
                     </td>
                     <td className="py-2.5 px-4">
                       <div className="flex flex-wrap items-center gap-2">
-                        {canEditShu ? (
+                        {item.autoKind === 'pajak' ? (
+                          <>
+                            <span className="font-medium text-slate-900">Pajak</span>
+                            {canEditShu ? (
+                              <div className="inline-flex items-center gap-1 bg-amber-50 border border-amber-300 rounded-md px-1.5 py-0.5">
+                                <input
+                                  type="number"
+                                  step={0.1}
+                                  min={0}
+                                  max={100}
+                                  value={taxRatePct}
+                                  onChange={(e) => updateTaxRate(Number(e.target.value))}
+                                  className="w-14 text-right font-mono font-bold text-xs text-slate-900 bg-transparent focus:outline-none"
+                                  title="Ubah persentase pajak"
+                                />
+                                <span className="text-[11px] font-bold text-slate-700">%</span>
+                              </div>
+                            ) : (
+                              <span className="font-mono font-semibold text-blue-900">
+                                ({formatIdPercent(taxRatePct)})
+                              </span>
+                            )}
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 inline-flex items-center gap-1">
+                              <Lock className="w-2.5 h-2.5" />
+                              Rumus Otomatis
+                            </span>
+                          </>
+                        ) : canEditShu ? (
                           <input
                             type="text"
                             value={item.uraian}
@@ -1351,12 +1416,6 @@ export const ShuView: React.FC<ShuViewProps> = ({
                           />
                         ) : (
                           <span className="font-medium text-slate-900">{item.uraian}</span>
-                        )}
-                        {item.autoKind === 'pajak' && (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 inline-flex items-center gap-1">
-                            <Lock className="w-2.5 h-2.5" />
-                            Rumus Otomatis
-                          </span>
                         )}
                         {item.autoKind === 'thr' && canEditShu && (
                           <button
@@ -1380,14 +1439,10 @@ export const ShuView: React.FC<ShuViewProps> = ({
                     </td>
                     <td className="py-2 px-4 text-right bg-amber-50/25">
                       {canEditShu && item.autoKind !== 'pajak' ? (
-                        <input
-                          type="number"
-                          min={0}
+                        <ThousandInput
                           value={item.effectiveNominal}
-                          onChange={(e) =>
-                            updateCostItem(item.id, { nominal: Math.max(0, Number(e.target.value) || 0) })
-                          }
-                          className="w-28 px-2 py-1 text-right font-mono text-xs rounded border border-amber-300 bg-white focus:outline-none focus:border-blue-900"
+                          onChange={(val) => updateCostItem(item.id, { nominal: val })}
+                          className="w-32 px-2 py-1 text-right font-mono text-xs rounded border border-amber-300 bg-white focus:outline-none focus:border-blue-900"
                         />
                       ) : (
                         <span className="font-mono font-semibold text-blue-900">
@@ -1412,23 +1467,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
                         </span>
                       )}
                     </td>
-                    <td className="py-2 px-3 text-center">
-                      <button
-                        type="button"
-                        disabled={!canEditShu}
-                        onClick={() => updateCostItem(item.id, { counted: !item.counted })}
-                        className={`px-2.5 py-1 rounded text-[11px] font-bold transition ${
-                          canEditShu ? 'cursor-pointer' : 'cursor-default'
-                        } ${
-                          item.counted
-                            ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                            : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                        }`}
-                      >
-                        {item.counted ? 'Ya' : 'Tidak'}
-                      </button>
-                    </td>
-                    <td className={`py-2.5 px-4 text-right font-mono font-bold ${item.counted ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
+                    <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
                       {formatIdNumber(item.jumlah, true)}
                     </td>
                     {canEditShu && (
@@ -1450,7 +1489,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
 
                 {/* TOTAL BIAYA */}
                 <tr className="bg-slate-100 font-black border-t-2 border-slate-400">
-                  <td colSpan={5} className="py-3 px-4 text-right text-slate-900 uppercase">
+                  <td colSpan={4} className="py-3 px-4 text-right text-slate-900 uppercase">
                     Total Biaya
                   </td>
                   <td className="py-3 px-4 text-right font-mono text-red-800 text-sm">
@@ -1497,14 +1536,25 @@ export const ShuView: React.FC<ShuViewProps> = ({
                 III. Pembagian SHU — Tahun Buku {selectedYear}
               </h3>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Dihitung otomatis dari SHU yang Dibagikan ({formatRupiah(shuDibagikan)}) sesuai persentase ART Koperasi.
+                Dihitung otomatis dari SHU yang Dibagikan ({formatRupiah(shuDibagikan)}) sesuai persentase pembagian.
               </p>
             </div>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border bg-blue-50 border-blue-200 text-blue-900">
-              <Lock className="w-3.5 h-3.5" />
-              <span>Rumus Tetap ART (Otomatis)</span>
-            </span>
+            {canEditShu && (
+              <button
+                type="button"
+                onClick={handleResetDistRules}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-700 transition cursor-pointer"
+              >
+                <span>Reset Default ART</span>
+              </button>
+            )}
           </div>
+
+          {Math.abs(totalDistPct - 100) > 0.01 && (
+            <div className="max-w-3xl px-3.5 py-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-xs font-medium">
+              Total persentase saat ini <strong>{formatIdPercent(totalDistPct, 1)}</strong> (disarankan tepat <strong>100,0%</strong>).
+            </div>
+          )}
 
           <div className="overflow-x-auto max-w-3xl">
             <table className="w-full text-left text-xs border-collapse">
@@ -1512,7 +1562,7 @@ export const ShuView: React.FC<ShuViewProps> = ({
                 <tr>
                   <th className="py-3 px-3 text-center w-12">No</th>
                   <th className="py-3 px-4">Pos Pembagian</th>
-                  <th className="py-3 px-4 text-center w-36">Persentase</th>
+                  <th className="py-3 px-4 text-center w-36 bg-amber-50/70">Persentase</th>
                   <th className="py-3 px-4 text-right w-44">Jumlah (Rp)</th>
                 </tr>
               </thead>
@@ -1528,8 +1578,25 @@ export const ShuView: React.FC<ShuViewProps> = ({
                       <td className={`py-3 px-4 ${highlight ? 'text-emerald-900 font-black' : 'text-slate-900 font-semibold'}`}>
                         {d.uraian}
                       </td>
-                      <td className="py-2.5 px-4 text-center font-mono font-semibold text-slate-700">
-                        {formatIdPercent(d.persentase, 1)}
+                      <td className="py-2 px-4 text-center bg-amber-50/25">
+                        {canEditShu ? (
+                          <div className="inline-flex items-center gap-1">
+                            <input
+                              type="number"
+                              step={0.1}
+                              min={0}
+                              max={100}
+                              value={d.persentase}
+                              onChange={(e) => updateDistPercentage(d.id, Number(e.target.value))}
+                              className="w-20 px-2 py-1 text-right font-mono font-bold text-xs rounded border border-amber-300 bg-white focus:outline-none focus:border-blue-900"
+                            />
+                            <span className="text-xs font-bold text-slate-600">%</span>
+                          </div>
+                        ) : (
+                          <span className="font-mono font-semibold text-slate-700">
+                            {formatIdPercent(d.persentase, 1)}
+                          </span>
+                        )}
                       </td>
                       <td className={`py-3 px-4 text-right font-mono ${highlight ? 'text-emerald-800 font-black text-sm' : 'text-slate-900 font-bold'}`}>
                         {formatIdNumber(d.nominal, false)}

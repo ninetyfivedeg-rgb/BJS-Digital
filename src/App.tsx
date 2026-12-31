@@ -1326,6 +1326,7 @@ export default function App() {
               savings={savings}
               loans={loans}
               repayments={repayments}
+              businessTransactions={businessTransactions}
               businessReports={buCalc.reports}
               totalBusinessProfit={buCalc.totalProfit}
               userRole={userRole}
